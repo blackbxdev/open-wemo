@@ -13,14 +13,16 @@
     "build:mac-intel": "bun scripts/build.ts mac-intel",
     "build:linux": "bun scripts/build.ts linux",
     "build:all": "bun scripts/build.ts all",
-    "typecheck": "bun run --filter '*' typecheck",
+    "typecheck": "bun run --filter '*' typecheck && tsc -p test/e2e/tsconfig.json",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "format": "biome format --write .",
-    "test": "bun test"
+    "test": "bun test",
+    "test:e2e": "bun --no-env-file test/e2e/run.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.0",
+    "@playwright/test": "1.58.2",
     "@types/bun": "^1.1.0",
     "typescript": "^5.6.0"
   },

@@ -52,9 +52,29 @@ bun run typecheck
 
 ### Testing
 
+Use Bun **1.4.3** to match the packaged E2E CI jobs.
+From the repository root, run:
+
 ```bash
-bun run test
+bun install --frozen-lockfile
+bun test
+bun run typecheck
+bun run build:linux
+bun run playwright install --with-deps chromium
+bun run test:e2e
 ```
+
+On Windows, use `bun run build:windows` and have Microsoft Edge installed (the suite uses `msedge`).
+On macOS, use `bun run build:mac` (`build:mac-intel` on Intel) and `bun run playwright install webkit`.
+
+The harness launches and cleans up the packaged binary with a temporary application profile.
+The binary uses fixed port **51515**; stop any running Open Wemo instance before starting and don't run multiple suites concurrently.
+Use a clean runner or disposable VM off the device LAN: the binary still listens on all interfaces, can attempt background discovery, and on Windows can consult the runner account's startup registry.
+Only the device protocol is mocked (setup XML and SOAP on a dynamic loopback port); LAN discovery, physical hardware and PWA installation are out of scope.
+
+Core checks run by default.
+Run `E2E_FULL=1 bun run test:e2e` (PowerShell: `$env:E2E_FULL='1'; bun run test:e2e`) to add dimmer specs; those report a skip if the brightness endpoint is absent.
+See `test/e2e/output/results.json` and failure screenshots in the same output tree.
 
 ## Project Structure
 

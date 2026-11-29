@@ -34,6 +34,13 @@
     }
   },
   "files": {
-    "ignore": ["node_modules", "dist", "reference-codebase", ".beads", "*.min.js"]
+    "ignore": [
+      "node_modules",
+      "dist",
+      "reference-codebase",
+      ".beads",
+      "*.min.js",
+      "test/e2e/output"
+    ]
   }
 }
