@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { access, chmod, copyFile, mkdir, mkdtemp, rm } from "node:fs/promises";
+import { access, chmod, copyFile, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import bridgePackage from "../../packages/bridge/package.json";
@@ -16,22 +16,45 @@ const artifact = join(
 );
 const windows = process.platform === "win32";
 
+function requireRunning(child: Bun.Subprocess, phase: string) {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    throw new Error(
+      `Packaged bridge PID ${child.pid} exited ${phase}: ${child.exitCode ?? child.signalCode}`
+    );
+  }
+}
+
 async function waitForBridge(child: Bun.Subprocess) {
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(
-        `Packaged bridge exited before readiness: ${child.exitCode ?? child.signalCode}`
-      );
-    }
+    requireRunning(child, "before readiness");
     const response = await fetch(`${BRIDGE_ORIGIN}/api/health`, {
       signal: AbortSignal.timeout(1000),
       redirect: "error",
     }).catch(() => null);
-    if (response?.ok && (await response.json()).status === "ok") return;
+    if (response?.ok && (await response.json()).status === "ok") {
+      console.log(`[Startup] GET /api/health -> HTTP ${response.status} (status=ok)`);
+      return;
+    }
     await Bun.sleep(100);
   }
   throw new Error(`Packaged bridge did not become healthy at ${BRIDGE_ORIGIN} within 30s`);
+}
+
+async function logStaticStartup() {
+  // Log the first response without gating Playwright, so a static regression still gets artifacts.
+  for (const path of ["/", "/js/app.js", "/setup"]) {
+    try {
+      const response = await fetch(`${BRIDGE_ORIGIN}${path}`, {
+        signal: AbortSignal.timeout(1000),
+        redirect: "manual",
+      });
+      console.log(`[Startup] GET ${path} -> HTTP ${response.status}`);
+      await response.body?.cancel();
+    } catch (error) {
+      console.warn(`[Startup] GET ${path} failed: ${error}`);
+    }
+  }
 }
 
 async function stop(child: Bun.Subprocess | undefined) {
@@ -47,6 +70,23 @@ async function stop(child: Bun.Subprocess | undefined) {
   }
   if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
   await child.exited;
+}
+
+async function removeTempHome(path: string) {
+  // Retry explicitly: Bun 1.4.3's recursive rm does not honor maxRetries.
+  for (let retry = 0; ; retry++) {
+    try {
+      await rm(path, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (windows && (error as NodeJS.ErrnoException).code === "EPERM" && retry < 5) {
+        await Bun.sleep(100 * 2 ** retry);
+        continue;
+      }
+      console.warn(`[Cleanup] Could not remove temporary home ${path}: ${error}`);
+      return;
+    }
+  }
 }
 
 async function run() {
@@ -65,7 +105,7 @@ async function run() {
     throw new Error(`Port ${BRIDGE_PORT} must be free before running packaged E2E`, { cause });
   }
 
-  const home = await mkdtemp(join(tmpdir(), "openwemo-e2e-"));
+  const tempHome = await mkdtemp(join(tmpdir(), "openwemo-e2e-"));
   let bridge: Bun.Subprocess | undefined;
   let playwright: Bun.Subprocess | undefined;
   let interrupted = false;
@@ -77,6 +117,9 @@ async function run() {
   process.on("SIGINT", interrupt);
   process.on("SIGTERM", interrupt);
   try {
+    // Windows TEMP can contain an 8.3 alias (RUNNER~1). Match the long form of
+    // process.execPath before deriving LOCALAPPDATA, which install.ts compares as a string.
+    const home = windows ? await realpath(tempHome) : tempHome;
     const localAppData = join(home, "AppData", "Local");
     const env = {
       ...process.env,
@@ -101,8 +144,11 @@ async function run() {
     await copyFile(artifact, installed);
     if (!windows) await chmod(installed, 0o700);
     bridge = Bun.spawn([installed], { cwd: home, env, stdout: "inherit", stderr: "inherit" });
+    console.log(`Spawned packaged bridge as direct child PID ${bridge.pid}`);
     await waitForBridge(bridge);
+    await logStaticStartup();
     if (interrupted) return 130;
+    requireRunning(bridge, "before Playwright");
     console.log(
       `Packaged bridge ${suffix} ready at ${BRIDGE_ORIGIN}; Playwright project: ${browser}`
     );
@@ -120,12 +166,16 @@ async function run() {
       { cwd: root, stdout: "inherit", stderr: "inherit" }
     );
     const exitCode = await playwright.exited;
-    return interrupted ? 130 : exitCode;
+    if (interrupted) return 130;
+    requireRunning(bridge, "during Playwright");
+    console.log(`Packaged bridge PID ${bridge.pid} stayed running through Playwright`);
+    return exitCode;
   } finally {
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", interrupt);
     await stop(bridge);
-    await rm(home, { recursive: true, force: true, maxRetries: 5 });
+    if (bridge) console.log(`[Cleanup] Packaged bridge PID ${bridge.pid} exited`);
+    await removeTempHome(tempHome);
   }
 }
 
