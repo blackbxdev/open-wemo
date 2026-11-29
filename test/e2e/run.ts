@@ -77,10 +77,14 @@ async function removeTempHome(path: string) {
   for (let retry = 0; ; retry++) {
     try {
       await rm(path, { recursive: true, force: true });
+      console.log("[Cleanup] Removed temporary home");
       return;
     } catch (error) {
-      if (windows && (error as NodeJS.ErrnoException).code === "EPERM" && retry < 5) {
-        await Bun.sleep(100 * 2 ** retry);
+      const code = (error as NodeJS.ErrnoException).code;
+      if (windows && (code === "EPERM" || code === "EBUSY") && retry < 5) {
+        const delay = 100 * 2 ** retry;
+        console.log(`[Cleanup] rm returned ${code}; retrying in ${delay} ms`);
+        await Bun.sleep(delay);
         continue;
       }
       console.warn(`[Cleanup] Could not remove temporary home ${path}: ${error}`);
@@ -105,7 +109,7 @@ async function run() {
     throw new Error(`Port ${BRIDGE_PORT} must be free before running packaged E2E`, { cause });
   }
 
-  const tempHome = await mkdtemp(join(tmpdir(), "openwemo-e2e-"));
+  let home = await mkdtemp(join(tmpdir(), "openwemo-e2e-"));
   let bridge: Bun.Subprocess | undefined;
   let playwright: Bun.Subprocess | undefined;
   let interrupted = false;
@@ -119,7 +123,7 @@ async function run() {
   try {
     // Windows TEMP can contain an 8.3 alias (RUNNER~1). Match the long form of
     // process.execPath before deriving LOCALAPPDATA, which install.ts compares as a string.
-    const home = windows ? await realpath(tempHome) : tempHome;
+    if (windows) home = await realpath(home);
     const localAppData = join(home, "AppData", "Local");
     const env = {
       ...process.env,
@@ -175,7 +179,7 @@ async function run() {
     process.off("SIGTERM", interrupt);
     await stop(bridge);
     if (bridge) console.log(`[Cleanup] Packaged bridge PID ${bridge.pid} exited`);
-    await removeTempHome(tempHome);
+    await removeTempHome(home);
   }
 }
 
