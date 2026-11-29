@@ -18,6 +18,7 @@ export const ErrorCodes = {
   DEVICE_NOT_FOUND: "DEVICE_NOT_FOUND",
   DEVICE_OFFLINE: "DEVICE_OFFLINE",
   DEVICE_OPERATION_FAILED: "DEVICE_OPERATION_FAILED",
+  STATE_UNKNOWN: "STATE_UNKNOWN",
   INSIGHT_NOT_SUPPORTED: "INSIGHT_NOT_SUPPORTED",
 
   // Discovery errors
@@ -176,6 +177,22 @@ export class RulesStoreError extends ApiError {
     const message = reason ? `Failed to store rules: ${reason}` : "Failed to store rules to device";
     super(message, 502, ErrorCodes.RULES_STORE_FAILED, deviceId);
     this.name = "RulesStoreError";
+  }
+}
+
+/**
+ * Error thrown when a toggle is refused because the power state is
+ * unknown. The client should use explicit On or Off instead.
+ */
+export class StateUnknownError extends ApiError {
+  constructor(deviceId: string) {
+    super(
+      "Device power state is unknown; use On or Off instead of toggle",
+      409,
+      ErrorCodes.STATE_UNKNOWN,
+      deviceId
+    );
+    this.name = "StateUnknownError";
   }
 }
 

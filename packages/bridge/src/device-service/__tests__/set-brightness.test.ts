@@ -82,6 +82,7 @@ const GET_GARBAGE_STATE = soapResponse(
   "GetBinaryState",
   "<BinaryState>garbage</BinaryState><brightness>60</brightness>"
 );
+const SET_BRIGHTNESS_ONLY = soapResponse("SetBinaryState", "<brightness>45</brightness>");
 
 // ── Service setup ──────────────────────────────────────────────────────────
 
@@ -239,6 +240,24 @@ describe("DeviceService.setBrightness", () => {
     expect(result.isOn).toBeUndefined();
     expect(result.brightness).toBe(60);
     expect(events).toHaveLength(0);
+    unsub();
+  });
+
+  test("a brightness-only SET reply is kept; a later GET does not replace it", async () => {
+    const service = makeService(WemoDeviceType.Dimmer, WemoDeviceType.Dimmer);
+    const { events, unsub } = captureStateChanged(service);
+    // The Set reply confirms 45% but carries no BinaryState. That
+    // brightness is observed — do not discard it and read back, which
+    // could report a different moment (99% in the GET fixture).
+    nextSetResponseXml = SET_BRIGHTNESS_ONLY;
+    nextGetResponseXml = GET_DIFFERENT;
+
+    const result = await service.setBrightness("dimmer-1", 60);
+
+    expect(result.brightness).toBe(45);
+    expect(result.state).toBeUndefined();
+    expect(events).toHaveLength(0);
+    expect(fetchCalls.every((c) => !(c.soapAction ?? "").includes("GetBinaryState"))).toBe(true);
     unsub();
   });
 

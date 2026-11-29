@@ -577,6 +577,9 @@ function renderDeviceCard(device) {
   const isStandby = device.state === 8;
   const isOffline = !device.isOnline;
   const isInsight = device.deviceType === "Insight";
+  // Online but no observed 0/1/8: the power state is unknown. A toggle
+  // would 409 and revert, so the card offers explicit On/Off instead.
+  const isUnknown = !isOffline && device.state !== 0 && device.state !== 1 && device.state !== 8;
 
   let statusText = "Off";
   let statusClass = "";
@@ -584,6 +587,9 @@ function renderDeviceCard(device) {
   if (isOffline) {
     statusText = "Offline";
     statusClass = "is-offline";
+  } else if (isUnknown) {
+    statusText = "Unknown";
+    statusClass = "is-unknown";
   } else if (isOn) {
     statusText = "On";
     statusClass = "is-on";
@@ -614,7 +620,9 @@ function renderDeviceCard(device) {
   // Brightness slider for standalone Dimmers only. Discovery assigns
   // Bulb to the Link bridge, which needs SetDeviceStatus (level
   // capability 10008), not SetBinaryState on the bridge.
-  const isDimmable = device.deviceType === "Dimmer";
+  // Drive the slider from the live discovered type when the poll
+  // reported one; fall back to the saved record only when it did not.
+  const isDimmable = (device.liveDeviceType ?? device.deviceType) === "Dimmer";
   const brightnessLevel =
     typeof device.brightness === "number" ? Math.round(device.brightness) : isOn ? 100 : 0;
 
@@ -664,7 +672,13 @@ function renderDeviceCard(device) {
         </div>
         ${configBtnHtml}
         ${renderTimerButton(device.id)}
-        <label class="toggle">
+        ${
+          isUnknown
+            ? `<div class="power-actions">
+          <button type="button" class="btn" data-action="on" aria-label="Turn ${escapeHtml(device.name)} on">On</button>
+          <button type="button" class="btn" data-action="off" aria-label="Turn ${escapeHtml(device.name)} off">Off</button>
+        </div>`
+            : `<label class="toggle">
           <input 
             type="checkbox" 
             ${isOn ? "checked" : ""} 
@@ -672,7 +686,8 @@ function renderDeviceCard(device) {
             data-action="toggle"
           >
           <span class="toggle-track"></span>
-        </label>
+        </label>`
+        }
       </div>
       ${brightnessHtml}
       ${powerStatsHtml}
@@ -916,6 +931,10 @@ function attachDeviceListeners() {
     toggle.addEventListener("change", handleToggle);
   }
 
+  for (const btn of $app.querySelectorAll('[data-action="on"], [data-action="off"]')) {
+    btn.addEventListener("click", handlePowerSet);
+  }
+
   // Brightness sliders (dimmable devices)
   for (const slider of $app.querySelectorAll('[data-action="brightness"]')) {
     slider.addEventListener("input", handleBrightnessInput);
@@ -923,8 +942,12 @@ function attachDeviceListeners() {
     slider.addEventListener("pointerdown", handleBrightnessStart);
     slider.addEventListener("focus", handleBrightnessStart);
     slider.addEventListener("pointerup", handleBrightnessEnd);
-    slider.addEventListener("pointercancel", handleBrightnessEnd);
     slider.addEventListener("blur", handleBrightnessEnd);
+    // A canceled gesture (pointercancel / touchcancel) does not fire
+    // change, so it must release the device itself or polling stays
+    // suppressed until reload.
+    slider.addEventListener("pointercancel", handleBrightnessCancel);
+    slider.addEventListener("touchcancel", handleBrightnessCancel);
   }
 
   for (const timerBtn of $app.querySelectorAll('[data-action="timer"]')) {
@@ -1047,6 +1070,37 @@ async function handleToggle(event) {
   }
 }
 
+/**
+ * Explicit On/Off when the power state is unknown (toggle would guess).
+ */
+async function handlePowerSet(event) {
+  const btn = event.currentTarget;
+  const card = btn.closest("[data-device-id]");
+  const deviceId = card.dataset.deviceId;
+  const turnOn = btn.dataset.action === "on";
+
+  for (const b of card.querySelectorAll('[data-action="on"], [data-action="off"]')) {
+    b.disabled = true;
+  }
+
+  try {
+    const result = turnOn ? await api.turnOn(deviceId) : await api.turnOff(deviceId);
+    const device = state.devices.find((d) => d.id === deviceId);
+    if (device && typeof result.state === "number") {
+      device.state = result.state;
+      device.isOnline = true;
+    }
+    // Rebuild the card so the toggle replaces the On/Off actions.
+    renderDevices();
+  } catch (error) {
+    console.error("[App] Power set failed:", error);
+    showToast(error.message || "Failed to set power", "error");
+    for (const b of card.querySelectorAll('[data-action="on"], [data-action="off"]')) {
+      b.disabled = false;
+    }
+  }
+}
+
 // Brightness writes are serialized per device: a slow write can't be
 // overtaken by the next one.
 const brightnessQueues = new Map();
@@ -1099,10 +1153,14 @@ async function handleBrightnessChange(event) {
 
   const previous = brightnessQueues.get(deviceId) ?? Promise.resolve();
   const run = previous.then(() => commitBrightness(deviceId, value, slider, card));
-  brightnessQueues.set(
-    deviceId,
-    run.catch(() => {})
-  );
+  const tracked = run.catch(() => {});
+  brightnessQueues.set(deviceId, tracked);
+  // Drop the settled tail so the map does not grow until reload.
+  tracked.then(() => {
+    if (brightnessQueues.get(deviceId) === tracked) {
+      brightnessQueues.delete(deviceId);
+    }
+  });
 }
 
 /**
@@ -1112,6 +1170,26 @@ async function handleBrightnessChange(event) {
  */
 function handleBrightnessStart(event) {
   event.target._dragStartValue = event.target.value;
+  // Mark active from pointerdown so a poll cannot replace a held
+  // thumb before the first input event.
+  const deviceId = event.target.closest("[data-device-id]")?.dataset.deviceId;
+  if (deviceId) {
+    brightnessActivity.markActive(deviceId);
+  }
+}
+
+/**
+ * Releases a canceled gesture. pointercancel / touchcancel do not
+ * fire change, so nothing else would clear the device and auto-refresh
+ * would stay suppressed until reload.
+ */
+function handleBrightnessCancel(event) {
+  const slider = event.target;
+  const deviceId = slider.closest("[data-device-id]")?.dataset.deviceId;
+  slider._dragStartValue = undefined;
+  if (deviceId && !brightnessActivity.isWriting(deviceId)) {
+    brightnessActivity.clearActive(deviceId);
+  }
 }
 
 /**
@@ -1418,12 +1496,13 @@ async function fetchThresholdForPanel(deviceId, panel) {
 function updateDeviceCardState(card, binaryState) {
   const isOn = binaryState === 1;
   const isStandby = binaryState === 8;
+  const isUnknown = binaryState !== 0 && binaryState !== 1 && binaryState !== 8;
 
   const icon = card.querySelector(".device-icon");
   const status = card.querySelector(".device-status");
 
   icon.classList.remove("is-on", "is-standby");
-  status.classList.remove("is-on", "is-offline");
+  status.classList.remove("is-on", "is-offline", "is-unknown");
 
   if (isOn) {
     icon.classList.add("is-on");
@@ -1432,6 +1511,9 @@ function updateDeviceCardState(card, binaryState) {
   } else if (isStandby) {
     icon.classList.add("is-standby");
     status.textContent = "Standby";
+  } else if (isUnknown) {
+    status.classList.add("is-unknown");
+    status.textContent = "Unknown";
   } else {
     status.textContent = "Off";
   }
@@ -1766,7 +1848,7 @@ async function loadDevices() {
     // keep the previous power state for a device whose poll result has
     // none, so the card keeps showing what was last observed.
     const previous = new Map(state.devices.map((d) => [d.id, d]));
-    state.devices = result.devices.map((d) => {
+    const nextDevices = result.devices.map((d) => {
       if (d.state === undefined) {
         const prev = previous.get(d.id);
         if (prev && typeof prev.state === "number") {
@@ -1775,6 +1857,12 @@ async function loadDevices() {
       }
       return d;
     });
+    if (brightnessActivity.isStale(pollEpoch)) {
+      log("[App] Dropping stale poll result (interaction settled mid-poll)");
+      dropped = true;
+      return;
+    }
+    state.devices = nextDevices;
     state.error = null;
     state.isOffline = false;
     state.networkMode = NetworkMode.NORMAL;
@@ -1784,11 +1872,25 @@ async function loadDevices() {
     cacheDevices(state.devices);
   } catch (error) {
     console.error("[App] Failed to load devices:", error);
+    // A failed poll that started before the latest interaction is
+    // just as stale as a successful one: applying the cache or an
+    // offline render would yank a just-confirmed slider back.
+    if (brightnessActivity.isStale(pollEpoch)) {
+      log("[App] Dropping stale poll failure (interaction started mid-poll)");
+      dropped = true;
+      return;
+    }
+
     state.error = error;
     state.isOffline = true;
 
     // Detect network mode - are we on Wemo AP?
     const networkMode = await detectNetworkMode();
+    if (brightnessActivity.isStale(pollEpoch)) {
+      log("[App] Dropping stale poll failure (interaction settled mid-poll)");
+      dropped = true;
+      return;
+    }
     state.networkMode = networkMode;
 
     if (networkMode === NetworkMode.SETUP_MODE) {
@@ -1812,6 +1914,10 @@ async function loadDevices() {
     }
   } finally {
     state.loading = false;
+    if (!dropped && brightnessActivity.isStale(pollEpoch)) {
+      log("[App] Skipping stale poll render (interaction settled mid-poll)");
+      dropped = true;
+    }
     if (!dropped) {
       renderDevices();
     }

@@ -311,6 +311,21 @@ body {
   color: var(--color-error);
 }
 
+.device-status.is-unknown {
+  color: var(--color-standby);
+}
+
+.power-actions {
+  display: flex;
+  gap: var(--spacing-sm);
+  flex-shrink: 0;
+}
+
+.power-actions .btn {
+  font-size: var(--font-size-sm);
+  padding: var(--spacing-sm) var(--spacing-md);
+}
+
 /* ============================================
    Toggle Switch
    ============================================ */

@@ -10,9 +10,10 @@ import {
   DeviceNotFoundError,
   DeviceOfflineError,
   InsightNotSupportedError,
+  StateUnknownError,
   ValidationError,
 } from "../server/errors";
-import { WemoDeviceClient } from "../wemo/device";
+import { DeviceError, WemoDeviceClient } from "../wemo/device";
 import { getDeviceByAddress } from "../wemo/discovery";
 import { InsightDeviceClient, convertToPowerData, supportsInsight } from "../wemo/insight";
 import {
@@ -111,7 +112,12 @@ export class DeviceService {
         (async (): Promise<DeviceStateResult> => {
           const client = await this.getDeviceClient(device);
           const { binaryState, brightness } = await client.getState();
-          return { isOnline: true, state: binaryState, brightness };
+          return {
+            isOnline: true,
+            state: binaryState,
+            brightness,
+            liveDeviceType: client.info.deviceType,
+          };
         })(),
         6000,
         offlineResult
@@ -321,7 +327,17 @@ export class DeviceService {
   async toggle(deviceId: string, source: "api" | "matter" = "api"): Promise<ControlResult> {
     const device = this.requireDevice(deviceId);
     const client = await this.getDeviceClient(device);
-    const { binaryState } = await client.toggle();
+    let binaryState: 0 | 1;
+    try {
+      ({ binaryState } = await client.toggle());
+    } catch (error) {
+      // Refusing to guess is correct, but a 500 leaves the card with
+      // no way forward. Surface this as 409 so the UI can offer On/Off.
+      if (error instanceof DeviceError && error.operation === "toggle") {
+        throw new StateUnknownError(device.id);
+      }
+      throw error;
+    }
 
     if (binaryState === 1) {
       markManualOn(device.id);

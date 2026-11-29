@@ -47,11 +47,18 @@ function parseSetResponseState(response: {
   brightness?: unknown;
 }): DeviceState | undefined {
   const rawState = parseBinaryStateField(response.BinaryState);
-  if (rawState !== 0 && rawState !== 1 && rawState !== 8) {
+  const hasState = rawState === 0 || rawState === 1 || rawState === 8;
+  const brightness = extractNumericValue(response.brightness);
+  // A brightness-only reply is still observed state: do not discard
+  // it and fall back to a later GET, which can report a different
+  // moment (e.g. SET 45%, GET 99%).
+  if (!hasState && brightness === undefined) {
     return undefined;
   }
-  const state: DeviceState = { binaryState: rawState };
-  const brightness = extractNumericValue(response.brightness);
+  const state: DeviceState = {};
+  if (hasState) {
+    state.binaryState = rawState;
+  }
   if (brightness !== undefined) {
     state.brightness = Math.max(0, Math.min(100, brightness));
   }

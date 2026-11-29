@@ -38,8 +38,9 @@ export class BrightnessActivity {
     this.writes = new Set();
     // A render was held while a device was active.
     this.pendingRender = false;
-    // Interaction epoch. Advances whenever a drag or write starts, so
-    // a poll can tell whether its data predates the latest interaction.
+    // Interaction epoch. Advances when a drag or write starts AND when
+    // it settles, so a poll that started during a write is stale once
+    // the confirmed value is in, and cannot yank the slider back.
     this.epoch = 0;
     this.onIdle = onIdle;
   }
@@ -99,7 +100,14 @@ export class BrightnessActivity {
    * was held, the held render is applied via onIdle.
    */
   clearActive(deviceId) {
+    const wasActive = this.active.has(deviceId);
     this.active.delete(deviceId);
+    // Settlement advances the epoch: a poll that started during the
+    // interaction captured the start epoch and must not apply after
+    // the confirmed (or canceled) value is in.
+    if (wasActive) {
+      this.epoch++;
+    }
     if (this.active.size === 0 && this.pendingRender) {
       this.pendingRender = false;
       this.onIdle?.();

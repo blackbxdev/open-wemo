@@ -162,4 +162,22 @@ describe("BrightnessActivity", () => {
     activity.clearActive("dimmer-1");
     expect(applied).toBe(1);
   });
+
+  test("a poll that started during a write is stale after settlement", () => {
+    const activity = new BrightnessActivity(() => {});
+    activity.beginWrite("dimmer-1");
+    const pollEpoch = activity.epoch;
+    expect(activity.isStale(pollEpoch)).toBe(false);
+    activity.endWrite("dimmer-1");
+    expect(activity.isStale(pollEpoch)).toBe(true);
+  });
+
+  test("a poll that started during a drag is stale after the drag is canceled", () => {
+    const activity = new BrightnessActivity(() => {});
+    activity.markActive("dimmer-1");
+    const pollEpoch = activity.epoch;
+    expect(activity.isStale(pollEpoch)).toBe(false);
+    activity.clearActive("dimmer-1");
+    expect(activity.isStale(pollEpoch)).toBe(true);
+  });
 });

@@ -49,6 +49,9 @@ jobs:
       - name: Run tests
         run: bun test
 
+      - name: Packaged startup smoke test
+        run: bun test ./packages/bridge/src/__tests__/e2e/packaged-startup.e2e.ts
+
   build:
     name: Build Check
     runs-on: ubuntu-latest

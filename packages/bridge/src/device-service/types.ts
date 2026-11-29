@@ -2,7 +2,7 @@
  * Types for the DeviceService integration boundary.
  */
 
-import type { SavedDevice } from "../wemo/types";
+import type { SavedDevice, WemoDeviceType } from "../wemo/types";
 
 /** Result of a device state poll. */
 export type DeviceStateResult = {
@@ -10,6 +10,8 @@ export type DeviceStateResult = {
   state?: number;
   brightness?: number;
   error?: string;
+  /** Discovered type from the live device, not the saved record. */
+  liveDeviceType?: WemoDeviceType;
 };
 
 /**
