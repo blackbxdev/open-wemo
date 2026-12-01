@@ -87,6 +87,9 @@ bun scripts/verify-artifacts.ts linux
 Use the same runner types as `.github/workflows/release.yml` for native packaging checks.
 Windows packaging uses `tar.exe` on Windows, where Bun can embed the icon.
 Both macOS targets use `ditto` on macOS, with the release workflow using a native runner for each architecture.
+Build the Apple Silicon release from the repository root with `bun run build:mac` on macOS with Go and Xcode command-line tools installed.
+`scripts/compile-bridge.ts` compiles the pinned upstream tray helper for ARM64 because `systray2` ships only an Intel macOS helper.
+Go is a build dependency for this target only, not a requirement for running the app.
 Raw binaries for the E2E harness stay in `packages/bridge/dist/` and are not uploaded.
 The build writes a local SHA-256 manifest for the generated release files in `packages/bridge/dist/release/`.
 

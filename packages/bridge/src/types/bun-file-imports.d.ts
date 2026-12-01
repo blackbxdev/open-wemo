@@ -44,3 +44,9 @@ declare module "*.js" {
   const path: string;
   export default path;
 }
+
+// Native tray helpers (extensionless on macOS and Linux).
+declare module "systray2/traybin/*" {
+  const path: string;
+  export default path;
+}
