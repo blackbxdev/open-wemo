@@ -17,16 +17,12 @@ jobs:
         include:
           - platform: windows
             os: windows-latest
-            artifact: open-wemo-*-win.exe
           - platform: mac
             os: macos-latest
-            artifact: open-wemo-*-mac
           - platform: mac-intel
             os: macos-latest  # Cross-compile from ARM runner
-            artifact: open-wemo-*-mac-intel
           - platform: linux
             os: ubuntu-latest
-            artifact: open-wemo-*-linux
     
     steps:
       - name: Checkout
@@ -35,19 +31,23 @@ jobs:
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: '1.4.3'  # Match cross-platform packaged E2E
       
       - name: Install dependencies
-        run: bun install
+        run: bun install --frozen-lockfile
       
       - name: Build
         run: bun scripts/build.ts ${{ matrix.platform }}
-      
+
+      - name: Verify release artifact
+        id: verify
+        run: bun scripts/verify-artifacts.ts ${{ matrix.platform }}
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.platform }}
-          path: packages/bridge/dist/${{ matrix.artifact }}
+          path: ${{ steps.verify.outputs.artifact }}
           if-no-files-found: error
 
   release:
@@ -86,7 +86,13 @@ jobs:
           fi
           
           # Write to file for multiline support
-          echo "$CHANGELOG" > changelog.txt
+          printf '%s\n\n' "$CHANGELOG" > changelog.txt
+          cat >> changelog.txt <<'NOTES'
+          ## macOS users
+
+          Unzip the download for your Mac (Apple Silicon or Intel). If macOS says the app is “damaged and can’t be opened” and you trust the download, run `xattr -c -r "$HOME/Downloads/Open Wemo.app"` (adjust the path if needed), then open the app.
+          This clears the download's quarantine marker and any other extended attributes on the app and its contents.
+          NOTES
           echo "changelog_file=changelog.txt" >> $GITHUB_OUTPUT
       
       - name: Create Release

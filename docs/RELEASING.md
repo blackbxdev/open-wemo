@@ -8,7 +8,7 @@ The current repo workflow is:
 - release candidates are merged to `main`
 - CI runs on `main` / `master`
 - a pushed tag matching `v*.*.*` triggers the GitHub release workflow
-- GitHub release notes are generated from commit subjects between the previous tag and the new tag
+- GitHub release notes include commit subjects between the previous tag and the new tag, followed by macOS launch instructions
 
 ## Release Checklist
 
@@ -72,8 +72,8 @@ Versioning guide:
 - [ ] Run typecheck
 - [ ] Run lint
 - [ ] Run tests
-- [ ] Run at least a Linux release build locally
-- [ ] Prefer running all platform builds before tagging if practical
+- [ ] Build and verify the Linux release file locally
+- [ ] Confirm the cross-platform packaged E2E workflow verified the Windows and both macOS ZIPs before tagging
 
 ```bash
 bun install
@@ -81,9 +81,14 @@ bun run typecheck
 bun run lint
 bun test
 bun run build:linux
-# optional but recommended before release
-bun run build:all
+bun scripts/verify-artifacts.ts linux
 ```
+
+Use the same runner types as `.github/workflows/release.yml` for native packaging checks.
+Windows packaging uses `tar.exe` on Windows, where Bun can embed the icon.
+Both macOS targets use `ditto` on macOS, with the Intel binary cross-compiled on the Apple Silicon runner.
+Raw binaries for the E2E harness stay in `packages/bridge/dist/` and are not uploaded.
+The build writes a local SHA-256 manifest for the generated release files in `packages/bridge/dist/release/`.
 
 ### 5. Do release-candidate smoke testing
 
@@ -150,20 +155,20 @@ Current release trigger from `.github/workflows/release.yml`:
 ### 9. Verify the GitHub release output
 
 - [ ] Confirm the GitHub release was created
-- [ ] Confirm all expected binaries are attached
+- [ ] Confirm all four expected release assets are attached
 - [ ] Confirm the release body reads well
 - [ ] Edit the release text manually if the generated notes need cleanup or grouping
 
 Expected artifacts:
 
-- Windows: `open-wemo-*-win.exe`
-- macOS ARM: `open-wemo-*-mac`
-- macOS Intel: `open-wemo-*-mac-intel`
-- Linux: `open-wemo-*-linux`
+- Windows x64: `open-wemo-*-windows-x64.zip` containing `open-wemo.exe`.
+- macOS (Apple Silicon): `open-wemo-*-macos-arm64.zip` containing `Open Wemo.app`.
+- macOS (Intel): `open-wemo-*-macos-x64.zip` containing `Open Wemo.app`.
+- Linux x64: `open-wemo-*-linux-x64`, a raw executable to run after `chmod +x`.
 
 Release note source:
 
-- generated from `git log PREV_TAG..HEAD --pretty=format:"- %s" --no-merges`
+- Generated from `git log PREV_TAG..HEAD --pretty=format:"- %s" --no-merges` and the macOS users section in `.github/workflows/release.yml`.
 
 ### 10. Post-release follow-through
 
@@ -190,6 +195,7 @@ bun run typecheck
 bun run lint
 bun test
 bun run build:linux
+bun scripts/verify-artifacts.ts linux
 
 git checkout main
 git pull origin main
