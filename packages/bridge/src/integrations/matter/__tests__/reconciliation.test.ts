@@ -145,10 +145,10 @@ function holdSample() {
   const release = Promise.withResolvers<void>();
   return {
     captured: captured.promise,
-    async hold(bit: number) {
+    async hold(bit: number, reply = binary(bit)) {
       captured.resolve(bit);
       await release.promise;
-      return binary(bit);
+      return reply;
     },
     release: release.resolve,
   };
@@ -219,6 +219,80 @@ test("a held list sample cannot roll back a newer Matter Off", async () => {
     oldSample.release();
     offConfirmation.release();
     await Promise.allSettled([olderList, matterOff]);
+    await close();
+  }
+});
+
+test.each([
+  { action: "toggle", status: 409, error: { code: "STATE_UNKNOWN", deviceId: ID } },
+  {
+    action: "brightness",
+    status: 400,
+    error: {
+      code: "VALIDATION_ERROR",
+      message: "Device does not support brightness control (type: Switch)",
+      fields: ["brightness"],
+    },
+  },
+])("a refused $action ($status) preserves pending Matter Off reconciliation", async (refusal) => {
+  const offConfirmation = holdSample();
+  let bit: 0 | 1 = 1;
+  let reads = 0;
+  let readable = false;
+  const { app, state, events, calls, close } = makeMatterSwitch(
+    () => {
+      if (++reads === 1) return offConfirmation.hold(bit, "");
+      return readable ? binary(bit) : "";
+    },
+    (command) => {
+      bit = command;
+      return "";
+    }
+  );
+  let pendingOff: Promise<Response> | undefined;
+  try {
+    pendingOff = Promise.resolve(app.request(`/api/devices/${ID}/off`, { method: "POST" }));
+    expect(await offConfirmation.captured).toBe(0);
+    expect(calls).toEqual([`${SET}(0)`, GET]);
+    expect(events).toEqual([]);
+    expect(state.onOff.onOff).toBe(true);
+
+    offConfirmation.release();
+    const off = await pendingOff;
+    expect(off.status).toBe(200);
+    expect(await off.json()).toEqual({ id: ID, action: "off" });
+
+    const refused = await app.request(`/api/devices/${ID}/${refusal.action}`, {
+      method: "POST",
+      ...(refusal.action === "brightness" && {
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ brightness: 60 }),
+      }),
+    });
+    expect(refused.status).toBe(refusal.status);
+    expect(await refused.json()).toMatchObject(refusal.error);
+    expect(events).toEqual([]);
+    expect(state.onOff.onOff).toBe(true);
+
+    readable = true;
+    const checkpoints = [];
+    for (let read = 0; read < 2; read++) {
+      const fresh = await app.request("/api/devices?includeState=true");
+      expect(fresh.status).toBe(200);
+      expect(await fresh.json()).toMatchObject({ devices: [{ id: ID, isOnline: true, state: 0 }] });
+      checkpoints.push({ matterOn: state.onOff.onOff, events: [...events] });
+    }
+    // Toggle reads preflight; brightness discovers capability without a SOAP GET.
+    const preflight = refusal.action === "toggle" ? [GET] : [];
+    expect(calls).toEqual([`${SET}(0)`, GET, ...preflight, GET, GET]);
+    const reconciled = {
+      matterOn: false,
+      events: [{ id: ID, state: 0, isOn: false, source: "poll" as const }],
+    };
+    expect(checkpoints).toEqual([reconciled, reconciled]);
+  } finally {
+    offConfirmation.release();
+    await Promise.allSettled([pendingOff]);
     await close();
   }
 });

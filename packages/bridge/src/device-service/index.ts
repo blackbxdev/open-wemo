@@ -78,7 +78,7 @@ export class DeviceService {
     return Promise.all(
       devices.map(async (device) => {
         // Only a poll started after an ACK can reconcile it, and only until
-        // another sample consumes it or a newer command begins on this device.
+        // another sample consumes it or a newer SET starts on this device.
         const revision = this.latestPowerRevisions.get(device.id);
         const pending = revision?.awaitingSample ? revision : undefined;
         const status = await this.getState(device.id);
@@ -295,8 +295,8 @@ export class DeviceService {
   }
 
   private beginPowerCommand(id: string): PowerRevision {
-    // Advance the revision before I/O: a newer command can take effect long
-    // before its confirmation arrives.
+    // Advance at SET dispatch, not discovery or preflight. A write can take
+    // effect before ACK, but a request refused before SET supersedes nothing.
     const revision = { awaitingSample: false };
     this.latestPowerRevisions.set(id, revision);
     return revision;
@@ -320,8 +320,8 @@ export class DeviceService {
   /** Turns a device on. */
   async setOn(deviceId: string, source: "api" | "matter" = "api"): Promise<ControlResult> {
     const device = this.requireDevice(deviceId);
-    const revision = this.beginPowerCommand(device.id);
     const client = await this.getDeviceClient(device);
+    const revision = this.beginPowerCommand(device.id);
     const setResponse = await client.turnOn();
     markManualOn(device.id);
     const newState = await client.readPowerConfirmation();
@@ -345,8 +345,8 @@ export class DeviceService {
   /** Turns a device off. */
   async setOff(deviceId: string, source: "api" | "matter" = "api"): Promise<ControlResult> {
     const device = this.requireDevice(deviceId);
-    const revision = this.beginPowerCommand(device.id);
     const client = await this.getDeviceClient(device);
+    const revision = this.beginPowerCommand(device.id);
     const setResponse = await client.turnOff();
     markManualOff(device.id);
     const newState = await client.readPowerConfirmation();
@@ -370,18 +370,23 @@ export class DeviceService {
   /** Toggles a device. */
   async toggle(deviceId: string, source: "api" | "matter" = "api"): Promise<ControlResult> {
     const device = this.requireDevice(deviceId);
-    const revision = this.beginPowerCommand(device.id);
     const client = await this.getDeviceClient(device);
+    let revision: PowerRevision | undefined;
     let observed: { binaryState: 0 | 1 | 8 } | undefined;
     try {
-      observed = await client.toggle((command) => {
-        // Keep-alive follows the acknowledged manual command, not whatever
-        // the device reports (or doesn't report) as observed state.
-        if (command === 0) {
-          markManualOff(device.id);
-        } else {
-          markManualOn(device.id);
-        }
+      observed = await client.toggle({
+        onDispatch: () => {
+          revision = this.beginPowerCommand(device.id);
+        },
+        onAcknowledged: (command) => {
+          // Keep-alive follows the acknowledged manual command, not whatever
+          // the device reports (or doesn't report) as observed state.
+          if (command === 0) {
+            markManualOff(device.id);
+          } else {
+            markManualOn(device.id);
+          }
+        },
       });
     } catch (error) {
       // Refusing to guess is correct, but a 500 leaves the card with
@@ -404,7 +409,7 @@ export class DeviceService {
       result.state = observed.binaryState;
       result.isOn = observed.binaryState === 1;
     }
-    this.publishPowerResult(revision, source, result);
+    if (revision) this.publishPowerResult(revision, source, result);
     return result;
   }
 
@@ -420,7 +425,6 @@ export class DeviceService {
         "brightness",
       ]);
     }
-    const revision = this.beginPowerCommand(device.id);
     const client = await this.getDeviceClient(device);
     // Gate on the discovered capability, not the saved record: only a
     // standalone Dimmer accepts SetBinaryState brightness. A plain
@@ -432,6 +436,7 @@ export class DeviceService {
         ["brightness"]
       );
     }
+    const revision = this.beginPowerCommand(device.id);
     const { state: setState } = await client.setBrightness(level);
     // The SetBinaryState response carries the device's confirmed state
     // (BinaryState + brightness in the pyWeMo recordings), so use it
