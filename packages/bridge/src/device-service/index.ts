@@ -44,12 +44,16 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
   ]);
 }
 
+interface PowerRevision {
+  awaitingSample: boolean;
+}
+
 /**
  * Central device lifecycle and control service.
  */
 export class DeviceService {
   readonly events = new DeviceEventBus();
-  private readonly pendingPowerReconciliations = new Map<string, symbol>();
+  private readonly latestPowerRevisions = new Map<string, PowerRevision>();
 
   /** Gets a saved device by ID, throwing if not found. */
   requireDevice(id: string): SavedDevice {
@@ -73,17 +77,19 @@ export class DeviceService {
     }
     return Promise.all(
       devices.map(async (device) => {
-        // A poll already running when a write becomes unconfirmed cannot reconcile it.
-        const pending = this.pendingPowerReconciliations.get(device.id);
+        // Only a poll started after an ACK can reconcile it, and only until
+        // another sample consumes it or a newer command begins on this device.
+        const revision = this.latestPowerRevisions.get(device.id);
+        const pending = revision?.awaitingSample ? revision : undefined;
         const status = await this.getState(device.id);
         const { state } = status;
         if (
-          pending !== undefined &&
-          pending === this.pendingPowerReconciliations.get(device.id) &&
+          pending?.awaitingSample &&
+          pending === this.latestPowerRevisions.get(device.id) &&
           status.isOnline &&
           (state === 0 || state === 1 || state === 8)
         ) {
-          this.pendingPowerReconciliations.delete(device.id);
+          pending.awaitingSample = false;
           this.events.emit("stateChanged", {
             id: device.id,
             state,
@@ -283,27 +289,38 @@ export class DeviceService {
   deleteDevice(id: string): void {
     this.requireDevice(id);
     getDatabase().deleteDevice(id);
-    this.pendingPowerReconciliations.delete(id);
+    this.latestPowerRevisions.delete(id);
     clearDeviceRules(id);
     this.events.emit("deviceRemoved", { id });
   }
 
-  /** Wait for an actual list observation after an unconfirmed API power ACK. */
-  private trackPowerReconciliation(
-    id: string,
+  private beginPowerCommand(id: string): PowerRevision {
+    // Advance the revision before I/O: a newer command can take effect long
+    // before its confirmation arrives.
+    const revision = { awaitingSample: false };
+    this.latestPowerRevisions.set(id, revision);
+    return revision;
+  }
+
+  private publishPowerResult(
+    revision: PowerRevision,
     source: "api" | "matter",
-    observed: number | undefined
+    result: ControlResult
   ): void {
-    if (observed !== undefined) {
-      this.pendingPowerReconciliations.delete(id);
-    } else if (source === "api") {
-      this.pendingPowerReconciliations.set(id, Symbol());
+    const { id, state, action } = result;
+    // A late command result can neither publish stale state nor re-arm polling.
+    if (revision !== this.latestPowerRevisions.get(id)) return;
+    if (state === undefined) {
+      revision.awaitingSample = source === "api" && action !== "brightness";
+    } else {
+      this.events.emit("stateChanged", { id, state, isOn: state === 1, source });
     }
   }
 
   /** Turns a device on. */
   async setOn(deviceId: string, source: "api" | "matter" = "api"): Promise<ControlResult> {
     const device = this.requireDevice(deviceId);
+    const revision = this.beginPowerCommand(device.id);
     const client = await this.getDeviceClient(device);
     const setResponse = await client.turnOn();
     markManualOn(device.id);
@@ -317,23 +334,18 @@ export class DeviceService {
       id: device.id,
       action: "on",
     };
-    this.trackPowerReconciliation(device.id, source, observed);
     if (observed !== undefined) {
       result.state = observed;
       result.isOn = observed === 1;
-      this.events.emit("stateChanged", {
-        id: device.id,
-        state: observed,
-        isOn: observed === 1,
-        source,
-      });
     }
+    this.publishPowerResult(revision, source, result);
     return result;
   }
 
   /** Turns a device off. */
   async setOff(deviceId: string, source: "api" | "matter" = "api"): Promise<ControlResult> {
     const device = this.requireDevice(deviceId);
+    const revision = this.beginPowerCommand(device.id);
     const client = await this.getDeviceClient(device);
     const setResponse = await client.turnOff();
     markManualOff(device.id);
@@ -347,23 +359,18 @@ export class DeviceService {
       id: device.id,
       action: "off",
     };
-    this.trackPowerReconciliation(device.id, source, observed);
     if (observed !== undefined) {
       result.state = observed;
       result.isOn = observed === 1;
-      this.events.emit("stateChanged", {
-        id: device.id,
-        state: observed,
-        isOn: observed === 1,
-        source,
-      });
     }
+    this.publishPowerResult(revision, source, result);
     return result;
   }
 
   /** Toggles a device. */
   async toggle(deviceId: string, source: "api" | "matter" = "api"): Promise<ControlResult> {
     const device = this.requireDevice(deviceId);
+    const revision = this.beginPowerCommand(device.id);
     const client = await this.getDeviceClient(device);
     let observed: { binaryState: 0 | 1 | 8 } | undefined;
     try {
@@ -393,20 +400,11 @@ export class DeviceService {
     // sent. When it observed nothing (SET reply and readback both
     // unreadable), report unknown and emit nothing rather than
     // publishing the sent state as if it were confirmed.
-    this.trackPowerReconciliation(device.id, source, observed?.binaryState);
-    if (observed === undefined) {
-      return result;
+    if (observed !== undefined) {
+      result.state = observed.binaryState;
+      result.isOn = observed.binaryState === 1;
     }
-    const binaryState = observed.binaryState;
-
-    result.state = binaryState;
-    result.isOn = binaryState === 1;
-    this.events.emit("stateChanged", {
-      id: device.id,
-      state: binaryState,
-      isOn: binaryState === 1,
-      source,
-    });
+    this.publishPowerResult(revision, source, result);
     return result;
   }
 
@@ -422,6 +420,7 @@ export class DeviceService {
         "brightness",
       ]);
     }
+    const revision = this.beginPowerCommand(device.id);
     const client = await this.getDeviceClient(device);
     // Gate on the discovered capability, not the saved record: only a
     // standalone Dimmer accepts SetBinaryState brightness. A plain
@@ -464,20 +463,14 @@ export class DeviceService {
       // state that was never observed. A brightness that did parse is
       // still observed and is reported on its own.
       if (state.binaryState !== undefined) {
-        this.pendingPowerReconciliations.delete(device.id);
         result.state = state.binaryState;
         result.isOn = state.binaryState === 1;
-        this.events.emit("stateChanged", {
-          id: device.id,
-          state: state.binaryState,
-          isOn: state.binaryState === 1,
-          source,
-        });
       }
       if (state.brightness !== undefined) {
         result.brightness = state.brightness;
       }
     }
+    this.publishPowerResult(revision, source, result);
     return result;
   }
 
