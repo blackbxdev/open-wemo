@@ -1,6 +1,6 @@
 {
   "name": "@open-wemo/bridge",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "private": true,
   "description": "Desktop tray app + REST API server for Open Wemo",
   "type": "module",
