@@ -25,7 +25,7 @@ function buildMacArmTray(stage: string) {
     }
   );
   if (build.exitCode !== 0) throw new Error("Could not build the native Apple Silicon tray helper");
-  runTool(["lipo", "-verify_arch", "arm64", helper]);
+  runTool(["lipo", helper, "-verify_arch", "arm64"]);
 
   // Replace only the macOS file import for the arm64 target. Bun embeds it
   // like the npm assets, without modifying node_modules or adding a sidecar.

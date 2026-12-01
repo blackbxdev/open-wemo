@@ -99,7 +99,7 @@ function verifyMacApp(dir: string, platform: "mac" | "mac-intel"): string {
   }
   const arch = platform === "mac" ? "arm64" : "x86_64";
   assert.equal(
-    runTool(["lipo", "-archs", exe]).trim(),
+    runTool(["lipo", exe, "-archs"]).trim(),
     arch,
     "Wrong macOS executable architecture"
   );
