@@ -107,9 +107,15 @@ async function stage(platform: Platform, bin: Buffer): Promise<string> {
 // These fixtures require the POSIX executable bit checked by the Linux verifier.
 const linuxTest = test.skipIf(process.platform === "win32");
 
-linuxTest("verifies a complete ELF and matching manifest", async () => {
+linuxTest("checks a complete ELF and requires a runnable file on Linux x64", async () => {
   const artifact = await stage("linux", elf());
-  expect(await verifyArtifact("linux", artifact, manifest)).toContain("x86-64 ELF");
+  const verification = verifyArtifact("linux", artifact, manifest);
+  // Only the headers are valid: a native host must try to execute the file and fail.
+  if (process.platform === "linux" && process.arch === "x64") {
+    await expect(verification).rejects.toThrow("--version");
+  } else {
+    expect(await verification).toContain("x86-64 ELF, executable; --version skipped");
+  }
 });
 
 linuxTest("rejects an executable below the minimum size even with a matching hash", async () => {
@@ -155,9 +161,14 @@ linuxTest("rejects a missing manifest entry", async () => {
   );
 });
 
-test("verifies a Windows ZIP with a complete PE and matching manifest", async () => {
+test("checks a Windows ZIP and requires a runnable PE on Windows x64", async () => {
   const artifact = await stage("windows", zip([[WINDOWS_EXE, pe()]]));
-  expect(await verifyArtifact("windows", artifact, manifest)).toContain(`x64 ${WINDOWS_EXE}`);
+  const verification = verifyArtifact("windows", artifact, manifest);
+  if (process.platform === "win32" && process.arch === "x64") {
+    await expect(verification).rejects.toThrow("--version");
+  } else {
+    expect(await verification).toContain(`x64 ${WINDOWS_EXE}; --version skipped`);
+  }
 });
 
 test("rejects truncated PE data inside a ZIP with a matching hash", async () => {

@@ -16,6 +16,7 @@ import {
   openInBrowser,
 } from "./tray/menu";
 import { shouldShowWelcome } from "./tray/welcome";
+import { BRIDGE_VERSION } from "./version";
 import { discoverDevices } from "./wemo/discovery";
 import { startKeepAlive } from "./wemo/keepalive";
 import { loadDeviceRules, startScheduler } from "./wemo/scheduler";
@@ -422,7 +423,7 @@ Options:
 
   // --version
   if (args.includes("--version") || args.includes("-v")) {
-    console.log("Open Wemo Bridge v0.3.0");
+    console.log(`Open Wemo Bridge v${BRIDGE_VERSION}`);
     return false;
   }
 

@@ -32,9 +32,12 @@ async function waitForBridge(child: Bun.Subprocess) {
       signal: AbortSignal.timeout(1000),
       redirect: "error",
     }).catch(() => null);
-    if (response?.ok && (await response.json()).status === "ok") {
-      console.log(`[Startup] GET /api/health -> HTTP ${response.status} (status=ok)`);
-      return;
+    if (response?.ok) {
+      const health = await response.json();
+      if (health && typeof health === "object" && "status" in health && health.status === "ok") {
+        console.log(`[Startup] GET /api/health -> HTTP ${response.status} (status=ok)`);
+        return;
+      }
     }
     await Bun.sleep(100);
   }
@@ -150,6 +153,20 @@ async function run() {
     bridge = Bun.spawn([installed], { cwd: home, env, stdout: "inherit", stderr: "inherit" });
     console.log(`Spawned packaged bridge as direct child PID ${bridge.pid}`);
     await waitForBridge(bridge);
+    const info = await fetch(`${BRIDGE_ORIGIN}/api`, {
+      signal: AbortSignal.timeout(1000),
+      redirect: "error",
+    });
+    if (!info.ok) throw new Error(`Packaged bridge GET /api returned HTTP ${info.status}`);
+    const body = await info.json();
+    const version =
+      body && typeof body === "object" && "version" in body ? body.version : undefined;
+    if (version !== bridgePackage.version) {
+      throw new Error(
+        `Packaged bridge GET /api reported version ${JSON.stringify(version)}; expected ${bridgePackage.version}`
+      );
+    }
+    console.log(`[Startup] GET /api -> HTTP ${info.status} (version=${version})`);
     await logStaticStartup();
     if (interrupted) return 130;
     requireRunning(bridge, "before Playwright");

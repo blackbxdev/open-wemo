@@ -86,7 +86,7 @@ bun scripts/verify-artifacts.ts linux
 
 Use the same runner types as `.github/workflows/release.yml` for native packaging checks.
 Windows packaging uses `tar.exe` on Windows, where Bun can embed the icon.
-Both macOS targets use `ditto` on macOS, with the Intel binary cross-compiled on the Apple Silicon runner.
+Both macOS targets use `ditto` on macOS, with the release workflow using a native runner for each architecture.
 Raw binaries for the E2E harness stay in `packages/bridge/dist/` and are not uploaded.
 The build writes a local SHA-256 manifest for the generated release files in `packages/bridge/dist/release/`.
 
