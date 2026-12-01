@@ -49,6 +49,7 @@ function withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T
  */
 export class DeviceService {
   readonly events = new DeviceEventBus();
+  private readonly pendingPowerReconciliations = new Map<string, symbol>();
 
   /** Gets a saved device by ID, throwing if not found. */
   requireDevice(id: string): SavedDevice {
@@ -72,7 +73,24 @@ export class DeviceService {
     }
     return Promise.all(
       devices.map(async (device) => {
+        // A poll already running when a write becomes unconfirmed cannot reconcile it.
+        const pending = this.pendingPowerReconciliations.get(device.id);
         const status = await this.getState(device.id);
+        const { state } = status;
+        if (
+          pending !== undefined &&
+          pending === this.pendingPowerReconciliations.get(device.id) &&
+          status.isOnline &&
+          (state === 0 || state === 1 || state === 8)
+        ) {
+          this.pendingPowerReconciliations.delete(device.id);
+          this.events.emit("stateChanged", {
+            id: device.id,
+            state,
+            isOn: state === 1 || state === 8, // Matter treats standby as on, as at startup.
+            source: "poll",
+          });
+        }
         return { ...device, ...status };
       })
     );
@@ -265,8 +283,22 @@ export class DeviceService {
   deleteDevice(id: string): void {
     this.requireDevice(id);
     getDatabase().deleteDevice(id);
+    this.pendingPowerReconciliations.delete(id);
     clearDeviceRules(id);
     this.events.emit("deviceRemoved", { id });
+  }
+
+  /** Wait for an actual list observation after an unconfirmed API power ACK. */
+  private trackPowerReconciliation(
+    id: string,
+    source: "api" | "matter",
+    observed: number | undefined
+  ): void {
+    if (observed !== undefined) {
+      this.pendingPowerReconciliations.delete(id);
+    } else if (source === "api") {
+      this.pendingPowerReconciliations.set(id, Symbol());
+    }
   }
 
   /** Turns a device on. */
@@ -285,6 +317,7 @@ export class DeviceService {
       id: device.id,
       action: "on",
     };
+    this.trackPowerReconciliation(device.id, source, observed);
     if (observed !== undefined) {
       result.state = observed;
       result.isOn = observed === 1;
@@ -314,6 +347,7 @@ export class DeviceService {
       id: device.id,
       action: "off",
     };
+    this.trackPowerReconciliation(device.id, source, observed);
     if (observed !== undefined) {
       result.state = observed;
       result.isOn = observed === 1;
@@ -359,6 +393,7 @@ export class DeviceService {
     // sent. When it observed nothing (SET reply and readback both
     // unreadable), report unknown and emit nothing rather than
     // publishing the sent state as if it were confirmed.
+    this.trackPowerReconciliation(device.id, source, observed?.binaryState);
     if (observed === undefined) {
       return result;
     }
@@ -429,6 +464,7 @@ export class DeviceService {
       // state that was never observed. A brightness that did parse is
       // still observed and is reported on its own.
       if (state.binaryState !== undefined) {
+        this.pendingPowerReconciliations.delete(device.id);
         result.state = state.binaryState;
         result.isOn = state.binaryState === 1;
         this.events.emit("stateChanged", {

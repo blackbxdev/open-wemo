@@ -14,31 +14,36 @@ export const test = base.extend<{
     await use(context);
   },
   deviceFactory: async ({ request }, use) => {
-    let mock: MockWemo | undefined;
-    let savedId: string | undefined;
+    const mocks = new Map<DeviceKind, { mock: MockWemo; savedId?: string }>();
     try {
       await use(async (kind, initial = { power: 1, brightness: 45 }) => {
-        if (mock) throw new Error("Use one device per test (devices share the loopback host)");
-        mock = new MockWemo(kind, initial);
+        if (mocks.has(kind)) throw new Error("Use one device of each kind (mock IDs are fixed)");
+        const mock = new MockWemo(kind, initial);
+        const entry: { mock: MockWemo; savedId?: string } = { mock };
+        mocks.set(kind, entry);
         const response = await request.post("/api/devices", {
           data: { host: mock.url.hostname, port: Number(mock.url.port), name: mock.name },
         });
         await expect(response).toBeOK();
         const { device } = await response.json();
-        savedId = device.id;
+        entry.savedId = device.id;
         expect(device).toMatchObject({ name: mock.name, deviceType: kind });
         expect(mock.setupReads).toBeGreaterThan(0);
         return { id: device.id, name: mock.name, mock };
       });
     } finally {
-      try {
-        if (savedId)
-          await expect(
-            await request.delete(`/api/devices/${encodeURIComponent(savedId)}`)
-          ).toBeOK();
-      } finally {
-        await mock?.stop();
-      }
+      await Promise.all(
+        [...mocks.values()].map(async ({ mock, savedId }) => {
+          try {
+            if (savedId)
+              await expect(
+                await request.delete(`/api/devices/${encodeURIComponent(savedId)}`)
+              ).toBeOK();
+          } finally {
+            await mock.stop();
+          }
+        })
+      );
     }
   },
   openPwa: async ({ page }, use) => {
