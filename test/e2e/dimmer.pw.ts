@@ -487,6 +487,12 @@ for (const action of ["on", "off"] as const) {
     mock.state = { power: null, brightness: 51 };
     await refresh(page);
     await expectLevel(ui, 51);
-    await expectPower(ui, on);
+    await expect(ui.card.locator(".device-status")).toHaveText("Unknown");
+    await expect(ui.card.getByRole("checkbox")).toHaveCount(0);
+    for (const action of ["on", "off"]) {
+      await expect(
+        ui.card.getByRole("button", { name: `Turn ${name} ${action}`, exact: true })
+      ).toBeEnabled();
+    }
   });
 }

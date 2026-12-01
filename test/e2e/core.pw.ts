@@ -49,7 +49,7 @@ test("packaged PWA leaves Loading and serves all requested embedded assets", asy
   await openPwa();
   await expect(page.getByText(name, { exact: true })).toBeVisible();
   expect(assets.map(({ path }) => path)).toEqual(
-    expect.arrayContaining(["/css/style.css", "/js/app.js"])
+    expect.arrayContaining(["/css/style.css", "/js/app.js", "/js/brightness-activity.js"])
   );
   expect(assets.filter(({ status }) => status >= 400)).toEqual([]);
   expect(failures).toEqual([]);
