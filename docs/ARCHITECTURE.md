@@ -308,11 +308,9 @@ Single-file executables compiled with `bun build --compile`:
 1. Bundle TypeScript → JavaScript
 2. Embed PWA files as static assets
 3. Compile to platform-specific executable
-4. Generate SHA256 checksums
+4. Package release assets and generate SHA-256 checksums
 ```
 
-Output:
-- `dist/open-wemo-win.exe` (Windows x64)
-- `dist/open-wemo-mac` (macOS ARM64)
-- `dist/open-wemo-mac-intel` (macOS x64)
-- `dist/open-wemo-linux` (Linux x64)
+The root build script keeps raw executables in `packages/bridge/dist/` for local and E2E use.
+It puts the release assets in `packages/bridge/dist/release/`.
+See [Release Process](RELEASING.md#9-verify-the-github-release-output) for the published names and package contents.

@@ -42,8 +42,15 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun test
       - run: bun run typecheck
-      - name: Build packaged binary
+      - name: Build and package
         run: bun run build:${{ matrix.build }}
+      - name: Verify release artifact
+        run: bun scripts/verify-artifacts.ts ${{ matrix.build }}
+      - name: Build and verify the Intel macOS ZIP
+        if: matrix.build == 'mac'
+        run: |
+          bun run build:mac-intel
+          bun scripts/verify-artifacts.ts mac-intel
       - name: Install Chromium and system dependencies
         if: matrix.browser == 'chromium'
         run: bun run playwright install --with-deps chromium
