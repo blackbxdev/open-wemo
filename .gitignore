@@ -42,6 +42,7 @@ npm-debug.log*
 
 # Test coverage
 coverage/
+/test/e2e/output/
 
 # Project-specific
 .beads/
