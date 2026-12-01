@@ -140,7 +140,7 @@ These WeMo devices use different protocols (Zigbee, Thread, or proprietary) and 
 ### Step 1: Download and Install the Bridge
 
 Download the latest release for your platform from the [Releases page](https://github.com/blackbxdev/open-wemo/releases).
-Starting with v0.4.2, the downloads are named as follows (`<version>` is the release version):
+The downloads are named as follows (`<version>` is the release version):
 
 | Platform | Download | Notes |
 |----------|----------|-------|
@@ -153,7 +153,7 @@ Starting with v0.4.2, the downloads are named as follows (`<version>` is the rel
 - **Windows**: Extract the ZIP and double-click `open-wemo.exe`.
 - **macOS**: Extract the ZIP and open `Open Wemo.app`.
   If macOS reports that the app is damaged and you trust the download, see the [quarantine workaround](#macos-damaged-and-cant-be-opened).
-- **Linux**: Run `chmod +x open-wemo-0.4.2-linux-x64` (use your downloaded filename), then run the executable.
+- **Linux**: Run `chmod +x "open-wemo-<version>-linux-x64"` (replace `<version>` with the version in your downloaded filename), then run the executable.
 
 **What happens:**
 1. The app automatically installs itself to a permanent location (Windows: AppData, macOS: ~/Applications, Linux: ~/.local/bin)

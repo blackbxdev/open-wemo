@@ -24,17 +24,62 @@ function requireRunning(child: Bun.Subprocess, phase: string) {
   }
 }
 
-async function waitForBridge(child: Bun.Subprocess) {
+function captureBridgeOutput(bridge: Bun.Subprocess<"ignore", "pipe", "pipe">) {
+  let stdout = "";
+  let stderr = "";
+  const done = Promise.all([
+    bridge.stdout.pipeThrough(new TextDecoderStream()).pipeTo(
+      new WritableStream({
+        write(chunk) {
+          stdout += chunk;
+          process.stdout.write(chunk);
+        },
+      })
+    ),
+    bridge.stderr.pipeThrough(new TextDecoderStream()).pipeTo(
+      new WritableStream({
+        write(chunk) {
+          stderr += chunk;
+          process.stderr.write(chunk);
+        },
+      })
+    ),
+  ]);
+  return { logs: () => `${stdout}\n${stderr}`, done };
+}
+
+function assertNoTrayStartupError(logs: string) {
+  const error = logs.match(/Unhandled rejection|Could not (?:read|launch) tray helper/i);
+  if (error) throw new Error(`Packaged bridge output contains: ${error[0]}`);
+}
+
+async function waitForBridge(child: Bun.Subprocess, logs: () => string) {
   const deadline = Date.now() + 30_000;
   while (Date.now() < deadline) {
     requireRunning(child, "before readiness");
+    assertNoTrayStartupError(logs());
+    if (!logs().includes("[Main] Open Wemo Bridge is ready!")) {
+      await Bun.sleep(100);
+      continue;
+    }
+    // Successful OS spawn proves extraction worked. The helper can still exit
+    // without readiness on a CI host without a desktop or native tray libraries.
+    if (!logs().includes("[Tray] Launched tray helper:")) {
+      throw new Error("Packaged bridge reached readiness without launching its tray helper");
+    }
     const response = await fetch(`${BRIDGE_ORIGIN}/api/health`, {
       signal: AbortSignal.timeout(1000),
       redirect: "error",
     }).catch(() => null);
-    if (response?.ok && (await response.json()).status === "ok") {
-      console.log(`[Startup] GET /api/health -> HTTP ${response.status} (status=ok)`);
-      return;
+    if (response?.ok) {
+      const health = await response.json();
+      if (health && typeof health === "object" && "status" in health && health.status === "ok") {
+        console.log(
+          "[Startup] Tray helper launched; no helper loading or unhandled rejection errors"
+        );
+        console.log(`[Startup] GET /api/health -> HTTP ${response.status} (status=ok)`);
+        return;
+      }
     }
     await Bun.sleep(100);
   }
@@ -95,6 +140,22 @@ async function removeTempHome(path: string) {
 
 async function run() {
   await rm(join(import.meta.dir, "output"), { recursive: true, force: true });
+  // Rebuild the target artifact first: a stale dist/ binary silently invalidates
+  // every startup check below (version check, tray gate, health gate).
+  const buildPlatform = {
+    "win.exe": "windows",
+    mac: "mac",
+    "mac-intel": "mac-intel",
+    linux: "linux",
+  }[target().suffix];
+  const build = Bun.spawnSync(["bun", "scripts/build.ts", buildPlatform], {
+    cwd: root,
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  if (build.exitCode !== 0) {
+    throw new Error(`Packaged E2E build failed for platform ${buildPlatform}`);
+  }
   await access(artifact, constants.R_OK).catch((cause) => {
     throw new Error(`Build the packaged binary first: ${artifact}`, { cause });
   });
@@ -110,7 +171,8 @@ async function run() {
   }
 
   let home = await mkdtemp(join(tmpdir(), "openwemo-e2e-"));
-  let bridge: Bun.Subprocess | undefined;
+  let bridge: Bun.Subprocess<"ignore", "pipe", "pipe"> | undefined;
+  let output: ReturnType<typeof captureBridgeOutput> | undefined;
   let playwright: Bun.Subprocess | undefined;
   let interrupted = false;
   const interrupt = () => {
@@ -130,6 +192,7 @@ async function run() {
       HOME: home,
       XDG_CONFIG_HOME: join(home, ".config"),
       XDG_DATA_HOME: join(home, ".local", "share"),
+      TMPDIR: home,
       DISPLAY: "",
       WAYLAND_DISPLAY: "",
       ...(windows
@@ -137,6 +200,8 @@ async function run() {
             USERPROFILE: home,
             LOCALAPPDATA: localAppData,
             APPDATA: join(home, "AppData", "Roaming"),
+            TEMP: home,
+            TMP: home,
           }
         : {}),
     };
@@ -147,9 +212,24 @@ async function run() {
     await mkdir(dirname(installed), { recursive: true });
     await copyFile(artifact, installed);
     if (!windows) await chmod(installed, 0o700);
-    bridge = Bun.spawn([installed], { cwd: home, env, stdout: "inherit", stderr: "inherit" });
+    bridge = Bun.spawn([installed], { cwd: home, env, stdout: "pipe", stderr: "pipe" });
+    output = captureBridgeOutput(bridge);
     console.log(`Spawned packaged bridge as direct child PID ${bridge.pid}`);
-    await waitForBridge(bridge);
+    await waitForBridge(bridge, output.logs);
+    const info = await fetch(`${BRIDGE_ORIGIN}/api`, {
+      signal: AbortSignal.timeout(1000),
+      redirect: "error",
+    });
+    if (!info.ok) throw new Error(`Packaged bridge GET /api returned HTTP ${info.status}`);
+    const body = await info.json();
+    const version =
+      body && typeof body === "object" && "version" in body ? body.version : undefined;
+    if (version !== bridgePackage.version) {
+      throw new Error(
+        `Packaged bridge GET /api reported version ${JSON.stringify(version)}; expected ${bridgePackage.version}`
+      );
+    }
+    console.log(`[Startup] GET /api -> HTTP ${info.status} (version=${version})`);
     await logStaticStartup();
     if (interrupted) return 130;
     requireRunning(bridge, "before Playwright");
@@ -172,12 +252,14 @@ async function run() {
     const exitCode = await playwright.exited;
     if (interrupted) return 130;
     requireRunning(bridge, "during Playwright");
+    assertNoTrayStartupError(output.logs());
     console.log(`Packaged bridge PID ${bridge.pid} stayed running through Playwright`);
     return exitCode;
   } finally {
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", interrupt);
     await stop(bridge);
+    await output?.done;
     if (bridge) console.log(`[Cleanup] Packaged bridge PID ${bridge.pid} exited`);
     await removeTempHome(home);
   }

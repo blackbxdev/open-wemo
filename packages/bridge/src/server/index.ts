@@ -18,6 +18,7 @@ import {
   setDontShowWelcome,
   shouldShowWelcome,
 } from "../tray/welcome";
+import { BRIDGE_VERSION } from "../version";
 import { toApiError } from "./errors";
 import { deviceRoutes } from "./routes/devices";
 import { discoveryRoutes } from "./routes/discovery";
@@ -296,7 +297,7 @@ export function createApp(config: ServerConfig = {}): Hono {
   app.get("/api", (c) => {
     return c.json({
       name: "Open Wemo API",
-      version: "0.3.0",
+      version: BRIDGE_VERSION,
       endpoints: [
         "GET /api/health",
         "GET /api/info",
@@ -486,15 +487,7 @@ export async function startServer(config: ServerConfig = {}): Promise<ServerInst
     console.log("[Server] Stopped");
   };
 
-  // Handle graceful shutdown
-  const shutdownHandler = async () => {
-    await stop();
-    process.exit(0);
-  };
-
-  process.on("SIGINT", shutdownHandler);
-  process.on("SIGTERM", shutdownHandler);
-
+  // The bridge owns signal handling so it can close the tray helper before exiting.
   return {
     server,
     app,
