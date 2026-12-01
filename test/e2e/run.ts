@@ -142,9 +142,12 @@ async function run() {
   await rm(join(import.meta.dir, "output"), { recursive: true, force: true });
   // Rebuild the target artifact first: a stale dist/ binary silently invalidates
   // every startup check below (version check, tray gate, health gate).
-  const buildPlatform = { "win.exe": "windows", mac: "mac", "mac-intel": "mac-intel", linux: "linux" }[
-    target().suffix
-  ];
+  const buildPlatform = {
+    "win.exe": "windows",
+    mac: "mac",
+    "mac-intel": "mac-intel",
+    linux: "linux",
+  }[target().suffix];
   const build = Bun.spawnSync(["bun", "scripts/build.ts", buildPlatform], {
     cwd: root,
     stdout: "inherit",
