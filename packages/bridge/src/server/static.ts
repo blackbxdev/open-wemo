@@ -7,7 +7,7 @@
  *
  * Uses Bun's file embedding feature for compiled binaries:
  * - In dev: files are read from disk
- * - In compiled binary: files are embedded and served from $bunfs/
+ * - In compiled binary: files are served from Bun's virtual filesystem
  */
 
 import { existsSync, readdirSync, statSync } from "node:fs";
@@ -18,7 +18,7 @@ import iconSvgPath from "../../../web/icons/icon.svg" with { type: "file" };
 // Embed web files for compiled binary support
 // These imports return paths that work both in dev and compiled modes
 // In dev: returns filesystem path like "/path/to/web/index.html"
-// In compiled: returns embedded path like "$bunfs/index-abc123.html"
+// In compiled: returns a path under /$bunfs/ or B:/~BUN/
 import indexHtmlPath from "../../../web/index.html" with { type: "file" };
 import apiJsPath from "../../../web/js/api.js" with { type: "file" };
 import appJsPath from "../../../web/js/app.js" with { type: "file" };
@@ -79,11 +79,10 @@ function getMimeType(filePath: string): string {
 const fileCache = new Map<string, { content: Uint8Array; mimeType: string }>();
 
 /**
- * Detects if we're running as a compiled binary.
- * Compiled binaries have import.meta.dir containing "$bunfs" (may be "/$bunfs" or "$bunfs")
+ * Detects compiled binaries by Bun's virtual directory prefix.
  */
-export function isCompiledBinary(): boolean {
-  return import.meta.dir.includes("$bunfs");
+export function isCompiledBinary(dir = import.meta.dir): boolean {
+  return /^\/?\$bunfs(?:\/|$)/.test(dir) || /^B:[/\\]~BUN(?:[/\\]|$)/i.test(dir);
 }
 
 /**
@@ -115,7 +114,7 @@ function getWebDir(): string {
 
 /**
  * Loads embedded files (production/compiled mode).
- * Uses Bun.file() which works with both filesystem and $bunfs/ paths.
+ * Uses Bun.file() to read Bun's virtual filesystem paths.
  */
 async function loadEmbeddedFiles(): Promise<void> {
   for (const [urlPath, filePath] of Object.entries(EMBEDDED_FILES)) {
