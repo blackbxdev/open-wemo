@@ -273,23 +273,25 @@ export class DeviceService {
   async setOn(deviceId: string, source: "api" | "matter" = "api"): Promise<ControlResult> {
     const device = this.requireDevice(deviceId);
     const client = await this.getDeviceClient(device);
-    await client.turnOn();
+    const setResponse = await client.turnOn();
     markManualOn(device.id);
     const newState = await client.getBinaryState();
-    // The write succeeded, but if the confirmation read was
-    // unreadable the resulting state is unknown: report unknown and
-    // emit nothing, rather than claiming a state not observed.
+    // The SET reply is itself an observation: if the confirmation
+    // read is unreadable, fall back to it rather than reporting
+    // unknown for a write the device acknowledged. Only when both
+    // are unreadable is the state unknown.
+    const observed = newState ?? setResponse?.binaryState;
     const result: ControlResult = {
       id: device.id,
       action: "on",
     };
-    if (newState !== undefined) {
-      result.state = newState;
-      result.isOn = newState === 1;
+    if (observed !== undefined) {
+      result.state = observed;
+      result.isOn = observed === 1;
       this.events.emit("stateChanged", {
         id: device.id,
-        state: newState,
-        isOn: newState === 1,
+        state: observed,
+        isOn: observed === 1,
         source,
       });
     }
@@ -300,23 +302,25 @@ export class DeviceService {
   async setOff(deviceId: string, source: "api" | "matter" = "api"): Promise<ControlResult> {
     const device = this.requireDevice(deviceId);
     const client = await this.getDeviceClient(device);
-    await client.turnOff();
+    const setResponse = await client.turnOff();
     markManualOff(device.id);
     const newState = await client.getBinaryState();
-    // The write succeeded, but if the confirmation read was
-    // unreadable the resulting state is unknown: report unknown and
-    // emit nothing, rather than claiming a state not observed.
+    // The SET reply is itself an observation: if the confirmation
+    // read is unreadable, fall back to it rather than reporting
+    // unknown for a write the device acknowledged. Only when both
+    // are unreadable is the state unknown.
+    const observed = newState ?? setResponse?.binaryState;
     const result: ControlResult = {
       id: device.id,
       action: "off",
     };
-    if (newState !== undefined) {
-      result.state = newState;
-      result.isOn = newState === 1;
+    if (observed !== undefined) {
+      result.state = observed;
+      result.isOn = observed === 1;
       this.events.emit("stateChanged", {
         id: device.id,
-        state: newState,
-        isOn: newState === 1,
+        state: observed,
+        isOn: observed === 1,
         source,
       });
     }
@@ -327,9 +331,9 @@ export class DeviceService {
   async toggle(deviceId: string, source: "api" | "matter" = "api"): Promise<ControlResult> {
     const device = this.requireDevice(deviceId);
     const client = await this.getDeviceClient(device);
-    let binaryState: 0 | 1;
+    let observed: { binaryState: 0 | 1 | 8 } | undefined;
     try {
-      ({ binaryState } = await client.toggle());
+      observed = await client.toggle();
     } catch (error) {
       // Refusing to guess is correct, but a 500 leaves the card with
       // no way forward. Surface this as 409 so the UI can offer On/Off.
@@ -339,18 +343,26 @@ export class DeviceService {
       throw error;
     }
 
+    const result: ControlResult = {
+      id: device.id,
+      action: "toggle",
+    };
+    // The client returns the state it OBSERVED, not the state it
+    // sent. When it observed nothing (SET reply and readback both
+    // unreadable), report unknown and emit nothing rather than
+    // publishing the sent state as if it were confirmed.
+    if (observed === undefined) {
+      return result;
+    }
+    const binaryState = observed.binaryState;
     if (binaryState === 1) {
       markManualOn(device.id);
     } else {
       markManualOff(device.id);
     }
 
-    const result: ControlResult = {
-      id: device.id,
-      action: "toggle",
-      state: binaryState,
-      isOn: binaryState === 1,
-    };
+    result.state = binaryState;
+    result.isOn = binaryState === 1;
     this.events.emit("stateChanged", {
       id: device.id,
       state: binaryState,

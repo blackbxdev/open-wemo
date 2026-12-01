@@ -399,12 +399,46 @@ describe("WemoDeviceClient brightness", () => {
   });
 
   describe("toggle()", () => {
-    test("sends off when the device is on", async () => {
-      // Default fixture (RTOS v2) reports BinaryState 1.
+    test("sends off when the device is on and returns the SET reply's confirmed state", async () => {
+      // Device is on (Get reports 1); the SET reply confirms off (0).
+      nextSetResponseXml = `<?xml version="1.0"?>
+        <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+          <s:Body>
+            <u:SetBinaryStateResponse xmlns:u="urn:Belkin:service:basicevent:1">
+              <BinaryState>0</BinaryState>
+            </u:SetBinaryStateResponse>
+          </s:Body>
+        </s:Envelope>`;
       const state = await client.toggle();
-      expect(state.binaryState).toBe(0);
+      expect(state?.binaryState).toBe(0);
       expect(fetchCalls).toHaveLength(2);
       expect(fetchCalls[1]?.body).toContain("<BinaryState>0</BinaryState>");
+    });
+
+    test("returns the SET reply's state even when it differs from the sent state", async () => {
+      // The default RTOS v2 SET fixture reports BinaryState 1 even
+      // though toggle sends 0: toggle must return the observed
+      // state (1), not the state it sent (0).
+      const state = await client.toggle();
+      expect(state?.binaryState).toBe(1);
+      expect(fetchCalls).toHaveLength(2);
+      expect(fetchCalls[1]?.body).toContain("<BinaryState>0</BinaryState>");
+    });
+
+    test("reads back when the SET reply carries no state", async () => {
+      nextSetResponseXml = `<?xml version="1.0"?>
+        <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+          <s:Body>
+            <u:SetBinaryStateResponse xmlns:u="urn:Belkin:service:basicevent:1">
+            </u:SetBinaryStateResponse>
+          </s:Body>
+        </s:Envelope>`;
+      // No state in the SET reply, so toggle reads back (a third
+      // call). The fixture GET still reports 1.
+      const state = await client.toggle();
+      expect(state?.binaryState).toBe(1);
+      expect(fetchCalls).toHaveLength(3);
+      expect(fetchCalls[2]?.soapAction).toContain("GetBinaryState");
     });
 
     test("refuses when the reported state is garbage instead of guessing", async () => {

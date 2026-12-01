@@ -327,30 +327,38 @@ export class WemoDeviceClient {
    *
    * @param on - true to turn on, false to turn off
    */
-  async setState(on: boolean): Promise<void> {
-    await this.setBinaryState(on ? 1 : 0);
+  /**
+   * Sets the power state. Returns the state the device reported in
+   * reply to the SET (when it carried one), so callers need not
+   * discard an observation they already have and read it back.
+   */
+  async setState(on: boolean): Promise<DeviceState | undefined> {
+    return this.setBinaryState(on ? 1 : 0);
   }
 
   /**
    * Turns the device on.
    */
-  async turnOn(): Promise<void> {
-    await this.setState(true);
+  async turnOn(): Promise<DeviceState | undefined> {
+    return this.setState(true);
   }
 
   /**
    * Turns the device off.
    */
-  async turnOff(): Promise<void> {
-    await this.setState(false);
+  async turnOff(): Promise<DeviceState | undefined> {
+    return this.setState(false);
   }
 
   /**
    * Toggles the device state.
    *
-   * @returns The new state after toggling
+   * @returns The state observed after toggling, or undefined when
+   * neither the SET reply nor a readback reported one. The returned
+   * state is the device's own report, never the state this method
+   * sent: the device may report a different value than requested.
    */
-  async toggle(): Promise<{ binaryState: 0 | 1 }> {
+  async toggle(): Promise<{ binaryState: 0 | 1 | 8 } | undefined> {
     const currentState = await this.getBinaryState();
     // Refuse when the current state is unknown: guessing off would
     // send "on" to a device that is already on. The read is fresh
@@ -365,11 +373,19 @@ export class WemoDeviceClient {
     }
     // Explicitly type the new state to avoid unsafe assertion
     const newState: 0 | 1 = currentState === 0 ? 1 : 0;
-    await this.setBinaryState(newState);
-
-    return {
-      binaryState: newState,
-    };
+    const setResponse = await this.setBinaryState(newState);
+    // Prefer the SET reply's own state: it is the device's confirmed
+    // report for this write. Only when it carries none do we read
+    // back, and only when that also fails is the state unknown.
+    const observed = setResponse?.binaryState;
+    if (observed === 0 || observed === 1 || observed === 8) {
+      return { binaryState: observed };
+    }
+    const readback = await this.getBinaryState();
+    if (readback === undefined) {
+      return undefined;
+    }
+    return { binaryState: readback };
   }
 
   /**
