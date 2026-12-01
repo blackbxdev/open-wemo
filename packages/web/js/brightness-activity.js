@@ -14,10 +14,8 @@
  * drag or write), so stale data never lands in the device list. The
  * render guard holds a poll that started during the interaction (its
  * data is current, but rebuilding the card would still detach the
- * slider). A write that times out discards the held render instead of
- * flushing it: the held data predates the write, and flushing it would
- * revert the slider to the pre-write value even though the write's
- * outcome is unknown. The next poll then reconciles.
+ * slider). When the interaction settles, the redraw can show unrelated
+ * observations without discarding the app's unconfirmed previews.
  *
  * This module is DOM-free so it can be unit-tested; app.js wires it
  * into renderDevices, loadDevices, and the slider handlers.
@@ -80,18 +78,9 @@ export class BrightnessActivity {
   /**
    * Clear a write. Also clears the device's active flag, so a held
    * render is applied when the last active device clears.
-   *
-   * @param {{ flush?: boolean }} [options] - When `flush` is false,
-   * the held render is discarded instead of applied. Use that when
-   * the write timed out: its outcome is unknown, and the held data
-   * predates the write, so flushing it would revert the slider to
-   * the pre-write value. The next poll fetches fresh data instead.
    */
-  endWrite(deviceId, { flush = true } = {}) {
+  endWrite(deviceId) {
     this.writes.delete(deviceId);
-    if (!flush) {
-      this.pendingRender = false;
-    }
     this.clearActive(deviceId);
   }
 

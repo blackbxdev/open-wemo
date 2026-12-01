@@ -1,5 +1,5 @@
 import { type Project, defineConfig } from "@playwright/test";
-import { BRIDGE_ORIGIN, target } from "./target";
+import { BRIDGE_ORIGIN } from "./target";
 
 const projects: Project[] = [
   { name: "chromium", use: { browserName: "chromium", channel: "chromium" } },
@@ -23,5 +23,5 @@ export default defineConfig({
     actionTimeout: 8_000,
     navigationTimeout: 10_000,
   },
-  projects: projects.filter((project) => project.name === target().browser),
+  projects,
 });

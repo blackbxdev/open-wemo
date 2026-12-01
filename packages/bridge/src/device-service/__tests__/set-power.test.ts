@@ -11,17 +11,12 @@
  */
 
 import { describe, expect, test } from "bun:test";
-import type { DeviceState } from "../../wemo/types";
+import type { WemoDeviceClient } from "../../wemo/device";
 import type { SavedDevice } from "../../wemo/types";
 import { WemoDeviceType } from "../../wemo/types";
 import { DeviceService } from "../index";
 
-type FakeClient = {
-  turnOn: () => Promise<DeviceState | undefined>;
-  turnOff: () => Promise<DeviceState | undefined>;
-  toggle: () => Promise<{ binaryState: 0 | 1 | 8 } | undefined>;
-  readPowerConfirmation: () => Promise<0 | 1 | 8 | undefined>;
-};
+type FakeClient = Pick<WemoDeviceClient, "turnOn" | "turnOff" | "toggle" | "readPowerConfirmation">;
 
 function makeService(client: FakeClient): DeviceService {
   const service = new DeviceService();
@@ -129,7 +124,11 @@ describe("DeviceService.toggle", () => {
       turnOff: async () => undefined,
       // The client observed 1 after the toggle (e.g. the device
       // reported 1 in its SET reply even though 0 was sent).
-      toggle: async () => ({ binaryState: 1 }),
+      toggle: async (hooks) => {
+        hooks?.onDispatch?.();
+        hooks?.onAcknowledged?.(0);
+        return { binaryState: 1 };
+      },
       readPowerConfirmation: async () => 1,
     });
     const { events, unsub } = captureStateChanged(service);
@@ -145,7 +144,11 @@ describe("DeviceService.toggle", () => {
     const service = makeService({
       turnOn: async () => undefined,
       turnOff: async () => undefined,
-      toggle: async () => undefined,
+      toggle: async (hooks) => {
+        hooks?.onDispatch?.();
+        hooks?.onAcknowledged?.(0);
+        return undefined;
+      },
       readPowerConfirmation: async () => undefined,
     });
     const { events, unsub } = captureStateChanged(service);

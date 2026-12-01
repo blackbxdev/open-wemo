@@ -120,22 +120,21 @@ describe("BrightnessActivity", () => {
     expect(activity.isStale(activity.epoch)).toBe(false);
   });
 
-  test("ending a timed-out write discards the held render instead of flushing it", () => {
-    // The held render's data predates the write; flushing it would
-    // revert the slider to the pre-write value even though the
-    // write's outcome is unknown. The next poll reconciles instead.
+  test("ending a write clears the held render so it is not replayed", () => {
     let applied = 0;
     const activity = new BrightnessActivity(() => {
       applied++;
     });
     activity.beginWrite("dimmer-1");
     expect(activity.mayRender()).toBe(false);
-    activity.endWrite("dimmer-1", { flush: false });
-    expect(applied).toBe(0);
+    activity.endWrite("dimmer-1");
+    expect(applied).toBe(1);
     expect(activity.pendingRender).toBe(false);
     expect(activity.size).toBe(0);
     // The next poll applies immediately (nothing is pending).
     expect(activity.mayRender()).toBe(true);
+    activity.clearActive("dimmer-1");
+    expect(applied).toBe(1);
   });
 
   test("a render that proceeds clears the pending flag", () => {
