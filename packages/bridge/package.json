@@ -8,9 +8,9 @@
   "scripts": {
     "dev": "bun --watch src/main.ts",
     "build": "powershell -ExecutionPolicy Bypass -File scripts/build-windows.ps1",
-    "build:console": "bun build src/main.ts --compile --outfile=dist/open-wemo",
+    "build:console": "bun ../../scripts/compile-bridge.ts dist/open-wemo",
     "build:windows": "bun build src/main.ts --compile --target=bun-windows-x64 --outfile=dist/open-wemo-win.exe",
-    "build:mac": "bun build src/main.ts --compile --target=bun-darwin-arm64 --outfile=dist/open-wemo-mac",
+    "build:mac": "bun ../../scripts/compile-bridge.ts dist/open-wemo-mac bun-darwin-arm64",
     "build:mac-intel": "bun build src/main.ts --compile --target=bun-darwin-x64 --outfile=dist/open-wemo-mac-intel",
     "build:linux": "bun build src/main.ts --compile --target=bun-linux-x64 --outfile=dist/open-wemo-linux",
     "build:all": "bun run build:windows && bun run build:mac && bun run build:mac-intel && bun run build:linux",

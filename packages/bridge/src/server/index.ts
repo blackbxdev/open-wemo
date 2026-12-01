@@ -486,15 +486,7 @@ export async function startServer(config: ServerConfig = {}): Promise<ServerInst
     console.log("[Server] Stopped");
   };
 
-  // Handle graceful shutdown
-  const shutdownHandler = async () => {
-    await stop();
-    process.exit(0);
-  };
-
-  process.on("SIGINT", shutdownHandler);
-  process.on("SIGTERM", shutdownHandler);
-
+  // The bridge owns signal handling so it can close the tray helper before exiting.
   return {
     server,
     app,

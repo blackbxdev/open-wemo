@@ -117,11 +117,10 @@ async function initialize(): Promise<void> {
   console.log("[Main] Creating system tray...");
   try {
     await createSystemTray();
-    console.log("[Main] System tray created");
   } catch (error) {
-    console.error("[Main] Failed to create system tray:", error);
-    // Continue anyway - tray is not critical
+    console.warn("[Main] System tray unavailable; bridge will continue without it:", error);
   }
+  if (state.isShuttingDown) return;
 
   // Step 4: Run initial device discovery (background)
   console.log("[Main] Running initial device discovery...");
@@ -327,7 +326,7 @@ async function shutdown(): Promise<void> {
   // Step 2: Destroy tray
   if (state.tray) {
     try {
-      state.tray.destroy();
+      await state.tray.destroy();
       console.log("[Main] Tray destroyed");
     } catch (error) {
       console.error("[Main] Error destroying tray:", error);

@@ -13,7 +13,6 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import {
-  BRIDGE_DIR,
   DIST_DIR,
   MAC_BUNDLE,
   PLATFORMS,
@@ -28,6 +27,7 @@ import {
   runTool,
 } from "./artifacts";
 import { checksumEntry } from "./checksums";
+import { compileBridge } from "./compile-bridge";
 
 /** Finds Visual Studio's editbin to hide the Windows console after the icon is added. */
 function findEditBin(): string | undefined {
@@ -125,20 +125,9 @@ async function build(platforms: Platform[]): Promise<void> {
     rmSync(binary, { force: true });
     rmSync(artifact, { force: true });
     console.log(`Building ${platform} (${target}) -> ${rawName}`);
-    runTool(
-      [
-        process.execPath,
-        "build",
-        "src/main.ts",
-        "--compile",
-        `--target=${target}`,
-        // The icon flag only works on Windows with a path relative to the build cwd.
-        // It conflicts with --windows-hide-console, so use editbin separately.
-        ...(windowsHost ? ["--windows-icon=assets/icon.ico"] : []),
-        `--outfile=dist/${rawName}`,
-      ],
-      BRIDGE_DIR
-    );
+    // The icon flag only works on Windows with a path relative to the build cwd.
+    // It conflicts with --windows-hide-console, so use editbin separately.
+    compileBridge(binary, target, windowsHost ? ["--windows-icon=assets/icon.ico"] : []);
     if (windowsHost) patchWindowsSubsystem(binary);
     packageArtifact(platform, binary, artifact);
     checksums.push(await checksumEntry(artifact));
