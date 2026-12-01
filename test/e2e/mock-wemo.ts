@@ -13,6 +13,7 @@ export class MockWemo {
   readonly id: string;
   readonly url: URL;
   setupReads = 0;
+  failReads = false;
   quantize = (requested: number) => requested;
   private readonly server;
   private readGate?: ReadGate;
@@ -77,6 +78,9 @@ export class MockWemo {
       request.headers.get("SOAPACTION") ?? ""
     )?.[1];
     if (!action) return new Response("Unsupported SOAP action", { status: 400 });
+    if (action === "GetBinaryState" && this.failReads) {
+      return new Response("Device temporarily unreachable", { status: 503 });
+    }
     if (action === "SetBinaryState") {
       const body = await request.text();
       const power = /<BinaryState>([01])<\/BinaryState>/.exec(body)?.[1];

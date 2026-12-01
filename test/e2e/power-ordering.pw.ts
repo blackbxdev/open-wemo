@@ -94,6 +94,106 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+async function requestBrightness(page: Page, value: number) {
+  // Set the exact level for the REST ordering cases. Native input is tested separately.
+  await slider(page).evaluate((input: HTMLInputElement, level) => {
+    input.value = String(level);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  }, value);
+}
+
+test("a failed later refresh keeps an unconfirmed brightness preview out of the cache", async ({
+  page,
+  openPwa,
+}) => {
+  const initial = { ...dimmer, brightness: 45 };
+  await mockList(page, initial);
+  await openPwa();
+  await expect(slider(page)).toHaveValue("45");
+  const write = await hold(page, power("brightness"));
+  try {
+    await requestBrightness(page, 60);
+    await write.arrived;
+    await refresh(page); // Complete the old 45% poll while the write is in flight.
+    write.reply({ id: dimmer.id });
+    await expect(slider(page)).toBeEnabled();
+    await expect(slider(page)).toHaveValue("60");
+    expect(await cached(page)).toHaveProperty("brightness", 45);
+
+    await serve(page, list, unavailable, 503);
+    await refresh(page);
+    await expect(page.locator(".offline-banner")).toBeVisible();
+    await expect.soft(slider(page)).toHaveValue("60");
+    await expect.soft(card(page).getByText("60% (unconfirmed)")).toBeVisible();
+    expect(await cached(page)).toHaveProperty("brightness", 45);
+
+    await mockList(page, { ...initial, brightness: 57 });
+    await refresh(page);
+    await expect(slider(page)).toHaveValue("57");
+    await expect(card(page).locator("[data-brightness-value]")).toHaveText("57%");
+    expect(await cached(page)).toHaveProperty("brightness", 57);
+  } finally {
+    write.reply({});
+  }
+});
+
+test("a state-less brightness ACK does not strand a held update to another card", async ({
+  page,
+  openPwa,
+}) => {
+  const initial = { ...dimmer, brightness: 35 };
+  await mockList(page, initial);
+  await openPwa();
+  await expect(status(page, other.id)).toHaveText("On");
+  const write = await hold(page, power("brightness"));
+  try {
+    await requestBrightness(page, 73);
+    await write.arrived;
+    await serve(page, list, { devices: [initial, { ...other, state: 0 }] });
+    await refresh(page);
+    expect(await cached(page, other.id)).toHaveProperty("state", 0);
+
+    // No follow-up refresh: only the ACK can release the deferred redraw.
+    write.reply({ id: dimmer.id });
+    await expect(slider(page)).toBeEnabled();
+    await expect(slider(page)).toHaveValue("73");
+    expect(await cached(page)).toHaveProperty("brightness", 35);
+    await expect(status(page, other.id)).toHaveText("Off");
+    await expect(card(page, other.id).getByRole("checkbox")).not.toBeChecked();
+  } finally {
+    write.reply({});
+  }
+});
+
+test("a current dimmer readback applies all observed fields without inventing missing brightness", async ({
+  page,
+  openPwa,
+}) => {
+  await mockList(page, { ...dimmer, brightness: 45 });
+  await serve(page, power("toggle"), { id: dimmer.id, state: 0, isOn: false });
+  await openPwa();
+  for (const sample of [{ state: 1, brightness: 58 }, { state: 1 }]) {
+    const readback = await hold(page, power("state"));
+    try {
+      await clickToggle(page);
+      await readback.arrived;
+      await expect(status(page)).toHaveText("Off");
+      await expect(toggle(page)).toBeDisabled();
+      expect(await cached(page)).toHaveProperty("state", 0);
+
+      readback.reply(sample);
+      await expect(toggle(page)).toBeEnabled();
+      await expect.soft(status(page)).toHaveText("On");
+      await expect.soft(toggle(page)).toBeChecked();
+      await expect(slider(page)).toHaveValue("58");
+      expect.soft(await cached(page)).toMatchObject({ state: 1, brightness: 58 });
+    } finally {
+      readback.reply({});
+    }
+  }
+});
+
 test("confirmed toggle Off is cached before dimmer readback and survives a list 503", async ({
   page,
   openPwa,

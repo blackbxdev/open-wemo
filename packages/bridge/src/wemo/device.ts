@@ -363,16 +363,17 @@ export class WemoDeviceClient {
   /**
    * Toggles the device state.
    *
-   * @param onAcknowledged - Receives the command immediately after a
-   * successful SET, before any readback. The command is not an observation.
    * @returns The state observed after toggling, or undefined when
    * neither the SET reply nor a readback reported one. The returned
    * state is the device's own report, never the state this method
    * sent: the device may report a different value than requested.
    */
-  async toggle(
-    onAcknowledged?: (command: 0 | 1) => void
-  ): Promise<{ binaryState: 0 | 1 | 8 } | undefined> {
+  async toggle(hooks?: {
+    /** Runs just before SET dispatch, after a successful preflight. */
+    onDispatch?: () => void;
+    /** Receives the sent command immediately after ACK, before any readback. */
+    onAcknowledged?: (command: 0 | 1) => void;
+  }): Promise<{ binaryState: 0 | 1 | 8 } | undefined> {
     const currentState = await this.getBinaryState();
     // Refuse when the current state is unknown: guessing off would
     // send "on" to a device that is already on. The read is fresh
@@ -386,8 +387,9 @@ export class WemoDeviceClient {
       );
     }
     const command = currentState === 0 ? 1 : 0;
+    hooks?.onDispatch?.();
     const setResponse = await this.setBinaryState(command);
-    onAcknowledged?.(command);
+    hooks?.onAcknowledged?.(command);
     // Prefer the SET reply's own state: it is the device's confirmed
     // report for this write. Only when it carries none do we read
     // back, and only when that also fails is the state unknown.

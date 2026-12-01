@@ -551,6 +551,9 @@ function renderDevices() {
     return;
   }
 
+  const focusedSliderId = document.activeElement?.matches('[data-action="brightness"]')
+    ? document.activeElement.closest(".device-card")?.dataset.deviceId
+    : undefined;
   $app.innerHTML = `
     ${offlineBanner}
     <div class="device-list">
@@ -560,6 +563,11 @@ function renderDevices() {
 
   // Attach event listeners
   attachDeviceListeners();
+  if (focusedSliderId) {
+    currentDeviceCard(focusedSliderId)
+      ?.querySelector('[data-action="brightness"]:enabled')
+      ?.focus({ preventScroll: true });
+  }
 
   // Fetch power stats for Insight devices (only if online)
   if (!state.isOffline) {
@@ -596,7 +604,7 @@ function renderDeviceCard(device) {
     statusClass = "";
   }
 
-  const iconClass = isOn ? "is-on" : isStandby ? "is-standby" : "";
+  const iconClass = isOffline ? "" : isOn ? "is-on" : isStandby ? "is-standby" : "";
 
   // Power stats section for Insight devices
   const powerStatsHtml =
@@ -621,8 +629,10 @@ function renderDeviceCard(device) {
   // Drive the slider from the live discovered type when the poll
   // reported one; fall back to the saved record only when it did not.
   const isDimmable = (device.liveDeviceType ?? device.deviceType) === "Dimmer";
-  const brightnessLevel =
+  const confirmedBrightness =
     typeof device.brightness === "number" ? Math.round(device.brightness) : isOn ? 100 : 0;
+  const preview = brightnessPreviews.get(device.id);
+  const brightnessLevel = preview ?? confirmedBrightness;
 
   // Brightness slider for dimmable devices
   const brightnessHtml =
@@ -631,7 +641,7 @@ function renderDeviceCard(device) {
       <div class="brightness-control">
         <div class="brightness-header">
           <span class="brightness-label">Brightness</span>
-          <span class="brightness-value" data-brightness-value="${escapeHtml(device.id)}">${brightnessLevel}%</span>
+          <span class="brightness-value" data-brightness-value="${escapeHtml(device.id)}">${brightnessText(brightnessLevel, preview !== undefined)}</span>
         </div>
         <input
           type="range"
@@ -1049,13 +1059,24 @@ function reconcilePowerCard(device) {
   updateDeviceCardState(card, device.state);
 }
 
-function applyPowerObservation(deviceId, binaryState) {
+function applyDeviceObservation(deviceId, patch) {
   const device = state.devices.find((d) => d.id === deviceId);
   if (!device) return;
-  const patch = { state: hasObservedPower(binaryState) ? binaryState : undefined, isOnline: true };
   Object.assign(device, patch);
   cacheDeviceObservation(deviceId, patch);
-  reconcilePowerCard(device);
+  if ("state" in patch) reconcilePowerCard(device);
+  if ("brightness" in patch) {
+    brightnessPreviews.delete(deviceId);
+    const card = currentDeviceCard(deviceId);
+    if (card) paintBrightness(card, patch.brightness);
+  }
+}
+
+function applyPowerObservation(deviceId, binaryState) {
+  applyDeviceObservation(deviceId, {
+    state: hasObservedPower(binaryState) ? binaryState : undefined,
+    isOnline: true,
+  });
 }
 
 /**
@@ -1079,12 +1100,19 @@ async function handleToggle(event) {
 
     if (currentDeviceCard(deviceId)?.querySelector('[data-action="brightness"]')) {
       try {
+        // Keep the per-device write lock through readback: overlapping polls
+        // cannot replace this device, and another local write cannot start.
+        const revision = deviceWriteRevisions.get(deviceId);
         const stateResult = await api.getDeviceState(deviceId);
-        const device = state.devices.find((d) => d.id === deviceId);
-        const currentCard = currentDeviceCard(deviceId);
-        if (device && currentCard && typeof stateResult.brightness === "number") {
-          device.brightness = Math.round(stateResult.brightness);
-          paintBrightness(currentCard, device.brightness);
+        if (deviceWriteRevisions.get(deviceId) === revision) {
+          const observed = {};
+          if (hasObservedPower(stateResult.state)) observed.state = stateResult.state;
+          if (typeof stateResult.brightness === "number") {
+            observed.brightness = Math.round(stateResult.brightness);
+          }
+          if ("state" in observed || "brightness" in observed) {
+            applyDeviceObservation(deviceId, observed);
+          }
         }
       } catch {
         // Keep the previous level; the next refresh syncs it.
@@ -1131,14 +1159,21 @@ async function handlePowerSet(event) {
 
 // Keep slider interactions mounted; the power guard above owns SET ordering.
 const brightnessActivity = new BrightnessActivity(() => renderDevices());
+// Unconfirmed values belong to the UI, never to the observed model or cache.
+const brightnessPreviews = new Map();
 
-function paintBrightness(card, value) {
+function brightnessText(value, unconfirmed) {
+  return `${value}%${unconfirmed ? " (unconfirmed)" : ""}`;
+}
+
+function paintBrightness(card, value, unconfirmed = false) {
   const slider = card.querySelector('[data-action="brightness"]');
   if (!slider) return;
-  slider.value = String(value);
+  const level = String(value);
+  if (slider.value !== level) slider.value = level;
   slider.style.setProperty("--fill", `${value}%`);
   const label = card.querySelector("[data-brightness-value]");
-  if (label) label.textContent = `${value}%`;
+  if (label) label.textContent = brightnessText(value, unconfirmed);
 }
 
 /**
@@ -1153,12 +1188,7 @@ function handleBrightnessInput(event) {
   // Keep the slider mounted mid-drag.
   brightnessActivity.markActive(deviceId);
 
-  const value = Number.parseInt(slider.value, 10);
-  slider.style.setProperty("--fill", `${value}%`);
-  const label = card.querySelector("[data-brightness-value]");
-  if (label) {
-    label.textContent = `${value}%`;
-  }
+  paintBrightness(card, Number.parseInt(slider.value, 10));
 }
 
 /**
@@ -1260,19 +1290,11 @@ async function commitBrightness(deviceId, value, card) {
   try {
     const result = await api.setBrightness(deviceId, value);
     unknownOutcome = typeof result.brightness !== "number";
-    const device = state.devices.find((d) => d.id === deviceId);
-    if (device) {
-      const patch = { isOnline: true };
-      if (!unknownOutcome) {
-        patch.brightness = Math.round(result.brightness);
-        paintBrightness(card, patch.brightness);
-      }
-      if (hasObservedPower(result.state)) patch.state = result.state;
-      Object.assign(device, patch);
-      if (!unknownOutcome || hasObservedPower(result.state)) {
-        cacheDeviceObservation(deviceId, patch);
-      }
-      if (hasObservedPower(result.state)) reconcilePowerCard(device);
+    const patch = { isOnline: true };
+    if (!unknownOutcome) patch.brightness = Math.round(result.brightness);
+    if (hasObservedPower(result.state)) patch.state = result.state;
+    if (!unknownOutcome || "state" in patch) {
+      applyDeviceObservation(deviceId, patch);
     }
   } catch (error) {
     if (error && (error.code === "TIMEOUT" || error.code === "NETWORK_ERROR")) {
@@ -1283,12 +1305,17 @@ async function commitBrightness(deviceId, value, card) {
       console.error("[App] Brightness change failed:", error);
       showToast(error.message || "Failed to set brightness", "error");
       const device = state.devices.find((d) => d.id === deviceId);
-      paintBrightness(card, device?.brightness ?? 0);
+      const preview = brightnessPreviews.get(deviceId);
+      paintBrightness(card, preview ?? device?.brightness ?? 0, preview !== undefined);
     }
   } finally {
+    if (unknownOutcome) {
+      brightnessPreviews.set(deviceId, value);
+      paintBrightness(card, value, true);
+    }
     endPowerWrite(deviceId);
-    // Leave an unconfirmed preview in place until a fresh poll.
-    brightnessActivity.endWrite(deviceId, { flush: !unknownOutcome });
+    // The preview survives redraws, so a held render can show other devices' updates.
+    brightnessActivity.endWrite(deviceId);
   }
 }
 
@@ -1806,13 +1833,18 @@ let listLoading = false;
 // Keep the old value of any card whose write overlaps this poll, but
 // accept unrelated cards. Apply the same rule to the cache, using its
 // own last observations rather than copying potentially uncached model data.
-function mergeListSnapshot(incoming, previous, pollRevision) {
-  const protectedDevice = (id) =>
-    powerWrites.has(id) || (deviceWriteRevisions.get(id) ?? 0) > pollRevision;
+function mergeListSnapshot(incoming, previous, protectedDevice) {
   const before = new Map(previous.map((device) => [device.id, device]));
   const merged = new Map();
   for (const device of incoming) {
-    const current = protectedDevice(device.id) ? before.get(device.id) : device;
+    const previousDevice = before.get(device.id);
+    // A failed read changes reachability, not the last observed power.
+    // A reachable response without a bit, by contrast, makes power Unknown.
+    const current = protectedDevice(device.id)
+      ? previousDevice
+      : device.isOnline
+        ? device
+        : { ...device, state: previousDevice?.state };
     if (current) merged.set(device.id, current);
   }
   for (const device of previous) {
@@ -1829,6 +1861,8 @@ async function loadDevices() {
   listLoading = true;
   const pollEpoch = brightnessActivity.epoch;
   const pollRevision = writeRevision;
+  const protectedDevice = (id) =>
+    powerWrites.has(id) || (deviceWriteRevisions.get(id) ?? 0) > pollRevision;
   const stale = () => sequence !== listSequence || brightnessActivity.isStale(pollEpoch);
   // A list failure affects the whole page, so do not enter offline
   // fallback if any write overlaps it (including during network detection).
@@ -1839,14 +1873,25 @@ async function loadDevices() {
   try {
     const result = await api.getDevices(true);
     if (stale()) return;
-    state.devices = mergeListSnapshot(result.devices, state.devices, pollRevision);
+    const cachedDevices = loadCachedDevices()?.devices ?? [];
+    // On the initial load, the cache holds the previous page's observations.
+    const previousDevices = state.loading ? cachedDevices : state.devices;
+    state.devices = mergeListSnapshot(result.devices, previousDevices, protectedDevice);
+    if (brightnessPreviews.size > 0) {
+      const samples = new Map(result.devices.map((device) => [device.id, device]));
+      for (const id of brightnessPreviews.keys()) {
+        if (protectedDevice(id)) continue;
+        const sample = samples.get(id);
+        if (!sample || (sample.isOnline && typeof sample.brightness === "number")) {
+          brightnessPreviews.delete(id);
+        }
+      }
+    }
     state.error = null;
     state.isOffline = false;
     state.networkMode = NetworkMode.NORMAL;
     state.lastUpdated = Date.now();
-    cacheDevices(
-      mergeListSnapshot(result.devices, loadCachedDevices()?.devices ?? [], pollRevision)
-    );
+    cacheDevices(mergeListSnapshot(result.devices, cachedDevices, protectedDevice));
     applied = true;
   } catch (error) {
     if (staleFailure()) return;
