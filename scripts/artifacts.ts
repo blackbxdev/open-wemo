@@ -34,10 +34,14 @@ export function releasePath(platform: Platform): string {
   return `packages/bridge/dist/release/open-wemo-${VERSION}-${PLATFORMS[platform].releaseSuffix}`;
 }
 
+export function manifestPath(): string {
+  return `packages/bridge/dist/release/checksums-${VERSION}.sha256`;
+}
+
 export function runTool(command: [string, ...string[]], cwd?: string): string {
   const result = Bun.spawnSync(command, { cwd, stdout: "pipe", stderr: "pipe" });
   if (result.exitCode !== 0) {
     throw new Error(`${command.join(" ")} failed:\n${result.stderr}${result.stdout}`);
   }
-  return result.stdout.toString().trim();
+  return result.stdout.toString();
 }

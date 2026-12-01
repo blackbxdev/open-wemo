@@ -1,13 +1,11 @@
 #!/usr/bin/env bun
 /** Build and package Open Wemo: bun scripts/build.ts [windows|mac|mac-intel|linux|all] */
-import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -25,9 +23,11 @@ import {
   WINDOWS_EXE,
   binaryName,
   isPlatform,
+  manifestPath,
   releasePath,
   runTool,
 } from "./artifacts";
+import { checksumEntry } from "./checksums";
 
 /** Finds Visual Studio's editbin to hide the Windows console after the icon is added. */
 function findEditBin(): string | undefined {
@@ -111,10 +111,9 @@ function packageArtifact(platform: Platform, binary: string, output: string): vo
   }
 }
 
-function build(platforms: Platform[]): void {
-  const releaseDir = join(DIST_DIR, "release");
-  mkdirSync(releaseDir, { recursive: true });
-  const checksumPath = join(releaseDir, `checksums-${VERSION}.sha256`);
+async function build(platforms: Platform[]): Promise<void> {
+  const checksumPath = resolve(ROOT_DIR, manifestPath());
+  mkdirSync(dirname(checksumPath), { recursive: true });
   rmSync(checksumPath, { force: true });
   const checksums: string[] = [];
   for (const platform of platforms) {
@@ -142,12 +141,11 @@ function build(platforms: Platform[]): void {
     );
     if (windowsHost) patchWindowsSubsystem(binary);
     packageArtifact(platform, binary, artifact);
-    const hash = createHash("sha256").update(readFileSync(artifact)).digest("hex");
-    checksums.push(`${hash}  ${basename(artifact)}`);
+    checksums.push(await checksumEntry(artifact));
     console.log(`Packaged ${releasePath(platform)}`);
   }
   writeFileSync(checksumPath, `${checksums.join("\n")}\n`);
-  console.log(`Wrote checksums-${VERSION}.sha256 for ${checksums.length} release artifact(s)`);
+  console.log(`Wrote ${basename(checksumPath)} for ${checksums.length} release artifact(s)`);
 }
 
 const args = process.argv.slice(2);
@@ -158,7 +156,7 @@ if (!all && platforms.length !== args.length) {
   process.exit(1);
 }
 try {
-  build(platforms);
+  await build(platforms);
 } catch (error) {
   console.error(error);
   process.exit(1);

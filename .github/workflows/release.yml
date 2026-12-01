@@ -47,7 +47,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.platform }}
-          path: ${{ steps.verify.outputs.artifact }}
+          path: |
+            ${{ steps.verify.outputs.artifact }}
+            ${{ steps.verify.outputs.manifest }}
           if-no-files-found: error
 
   release:
@@ -66,10 +68,14 @@ jobs:
         with:
           path: artifacts
       
-      - name: List artifacts
-        run: |
-          echo "Downloaded artifacts:"
-          find artifacts -type f
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.3'  # Match the build jobs
+
+      - name: Verify downloaded artifacts and combine manifests
+        id: checksums
+        run: bun scripts/combine-manifests.ts artifacts
       
       - name: Generate changelog
         id: changelog
@@ -102,11 +108,7 @@ jobs:
           body_path: changelog.txt
           draft: false
           prerelease: ${{ contains(github.ref_name, '-') }}
-          files: |
-            artifacts/windows/*
-            artifacts/mac/*
-            artifacts/mac-intel/*
-            artifacts/linux/*
+          files: ${{ steps.checksums.outputs.files }}
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
