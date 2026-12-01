@@ -275,7 +275,7 @@ export class DeviceService {
     const client = await this.getDeviceClient(device);
     const setResponse = await client.turnOn();
     markManualOn(device.id);
-    const newState = await client.getBinaryState();
+    const newState = await client.readPowerConfirmation();
     // The SET reply is itself an observation: if the confirmation
     // read is unreadable, fall back to it rather than reporting
     // unknown for a write the device acknowledged. Only when both
@@ -304,7 +304,7 @@ export class DeviceService {
     const client = await this.getDeviceClient(device);
     const setResponse = await client.turnOff();
     markManualOff(device.id);
-    const newState = await client.getBinaryState();
+    const newState = await client.readPowerConfirmation();
     // The SET reply is itself an observation: if the confirmation
     // read is unreadable, fall back to it rather than reporting
     // unknown for a write the device acknowledged. Only when both
@@ -333,7 +333,15 @@ export class DeviceService {
     const client = await this.getDeviceClient(device);
     let observed: { binaryState: 0 | 1 | 8 } | undefined;
     try {
-      observed = await client.toggle();
+      observed = await client.toggle((command) => {
+        // Keep-alive follows the acknowledged manual command, not whatever
+        // the device reports (or doesn't report) as observed state.
+        if (command === 0) {
+          markManualOff(device.id);
+        } else {
+          markManualOn(device.id);
+        }
+      });
     } catch (error) {
       // Refusing to guess is correct, but a 500 leaves the card with
       // no way forward. Surface this as 409 so the UI can offer On/Off.
@@ -355,11 +363,6 @@ export class DeviceService {
       return result;
     }
     const binaryState = observed.binaryState;
-    if (binaryState === 1) {
-      markManualOn(device.id);
-    } else {
-      markManualOff(device.id);
-    }
 
     result.state = binaryState;
     result.isOn = binaryState === 1;

@@ -211,10 +211,20 @@ export class WemoDeviceClient {
     // Undefined (unknown) for a missing or garbage BinaryState, not
     // off: a caller that acts on the state must not guess. toggle()
     // refuses on unknown, and a write confirmation reports unknown
-    // instead of claiming a state it did not observe. (getState()
-    // keeps normalizing garbage to off for display and polling.)
+    // instead of claiming a state it did not observe.
     const state = parseBinaryStateField(response.BinaryState);
     return state === 0 || state === 1 || state === 8 ? state : undefined;
+  }
+
+  /** Best-effort confirmation after an acknowledged power SET, not a preflight read. */
+  async readPowerConfirmation(): Promise<0 | 1 | 8 | undefined> {
+    try {
+      return await this.getBinaryState();
+    } catch (error) {
+      if (!(error instanceof DeviceError) || error.operation !== "GetBinaryState") throw error;
+      console.warn(`[WeMo] Power confirmation failed for ${this.id}: ${error.message}`);
+      return undefined;
+    }
   }
 
   /**
@@ -353,12 +363,16 @@ export class WemoDeviceClient {
   /**
    * Toggles the device state.
    *
+   * @param onAcknowledged - Receives the command immediately after a
+   * successful SET, before any readback. The command is not an observation.
    * @returns The state observed after toggling, or undefined when
    * neither the SET reply nor a readback reported one. The returned
    * state is the device's own report, never the state this method
    * sent: the device may report a different value than requested.
    */
-  async toggle(): Promise<{ binaryState: 0 | 1 | 8 } | undefined> {
+  async toggle(
+    onAcknowledged?: (command: 0 | 1) => void
+  ): Promise<{ binaryState: 0 | 1 | 8 } | undefined> {
     const currentState = await this.getBinaryState();
     // Refuse when the current state is unknown: guessing off would
     // send "on" to a device that is already on. The read is fresh
@@ -371,9 +385,9 @@ export class WemoDeviceClient {
         "toggle"
       );
     }
-    // Explicitly type the new state to avoid unsafe assertion
-    const newState: 0 | 1 = currentState === 0 ? 1 : 0;
-    const setResponse = await this.setBinaryState(newState);
+    const command = currentState === 0 ? 1 : 0;
+    const setResponse = await this.setBinaryState(command);
+    onAcknowledged?.(command);
     // Prefer the SET reply's own state: it is the device's confirmed
     // report for this write. Only when it carries none do we read
     // back, and only when that also fails is the state unknown.
@@ -381,7 +395,7 @@ export class WemoDeviceClient {
     if (observed === 0 || observed === 1 || observed === 8) {
       return { binaryState: observed };
     }
-    const readback = await this.getBinaryState();
+    const readback = await this.readPowerConfirmation();
     if (readback === undefined) {
       return undefined;
     }

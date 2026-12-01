@@ -20,7 +20,7 @@ type FakeClient = {
   turnOn: () => Promise<DeviceState | undefined>;
   turnOff: () => Promise<DeviceState | undefined>;
   toggle: () => Promise<{ binaryState: 0 | 1 | 8 } | undefined>;
-  getBinaryState: () => Promise<0 | 1 | 8 | undefined>;
+  readPowerConfirmation: () => Promise<0 | 1 | 8 | undefined>;
 };
 
 function makeService(client: FakeClient): DeviceService {
@@ -59,7 +59,7 @@ describe("DeviceService.setOn", () => {
       turnOn: async () => ({ binaryState: 1 }),
       turnOff: async () => undefined,
       toggle: async () => undefined,
-      getBinaryState: async () => undefined,
+      readPowerConfirmation: async () => undefined,
     });
     const { events, unsub } = captureStateChanged(service);
     const result = await service.setOn("dimmer-1");
@@ -75,7 +75,7 @@ describe("DeviceService.setOn", () => {
       turnOn: async () => ({ binaryState: 0 }),
       turnOff: async () => undefined,
       toggle: async () => undefined,
-      getBinaryState: async () => 1,
+      readPowerConfirmation: async () => 1,
     });
     const { events, unsub } = captureStateChanged(service);
     const result = await service.setOn("dimmer-1");
@@ -93,7 +93,7 @@ describe("DeviceService.setOn", () => {
       turnOn: async () => undefined,
       turnOff: async () => undefined,
       toggle: async () => undefined,
-      getBinaryState: async () => undefined,
+      readPowerConfirmation: async () => undefined,
     });
     const { events, unsub } = captureStateChanged(service);
     const result = await service.setOn("dimmer-1");
@@ -110,7 +110,7 @@ describe("DeviceService.setOff", () => {
       turnOn: async () => undefined,
       turnOff: async () => ({ binaryState: 0 }),
       toggle: async () => undefined,
-      getBinaryState: async () => undefined,
+      readPowerConfirmation: async () => undefined,
     });
     const { events, unsub } = captureStateChanged(service);
     const result = await service.setOff("dimmer-1");
@@ -130,7 +130,7 @@ describe("DeviceService.toggle", () => {
       // The client observed 1 after the toggle (e.g. the device
       // reported 1 in its SET reply even though 0 was sent).
       toggle: async () => ({ binaryState: 1 }),
-      getBinaryState: async () => 1,
+      readPowerConfirmation: async () => 1,
     });
     const { events, unsub } = captureStateChanged(service);
     const result = await service.toggle("dimmer-1");
@@ -146,7 +146,7 @@ describe("DeviceService.toggle", () => {
       turnOn: async () => undefined,
       turnOff: async () => undefined,
       toggle: async () => undefined,
-      getBinaryState: async () => undefined,
+      readPowerConfirmation: async () => undefined,
     });
     const { events, unsub } = captureStateChanged(service);
     const result = await service.toggle("dimmer-1");

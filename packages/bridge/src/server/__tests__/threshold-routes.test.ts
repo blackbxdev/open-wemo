@@ -5,12 +5,14 @@
  * on the device routes.
  */
 
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { Hono } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
+import * as db from "../../db";
+import * as discovery from "../../wemo/discovery";
 import { type SavedDevice, type WemoDevice, WemoDeviceType } from "../../wemo/types";
 
-// ── Mock setup (BEFORE imports) ─────────────────────────────────────────────
+// ── Scoped mocks ────────────────────────────────────────────────────────────
 //
 // The threshold endpoints drive the real InsightDeviceClient, which talks
 // to the device with soapRequest. Stub fetch (the transport) instead of
@@ -26,21 +28,10 @@ import { type SavedDevice, type WemoDevice, WemoDeviceType } from "../../wemo/ty
 // the threshold endpoints never delete a device.
 
 const mockGetDeviceById = mock((_id: string): SavedDevice | null => null);
-mock.module("../../db", () => ({
-  getDatabase: () => ({
-    getDeviceById: mockGetDeviceById,
-    getAllDevices: () => [],
-    saveDevice: () => {},
-    deleteDevice: () => {},
-  }),
-}));
-
 const mockGetDeviceByAddress = mock(
-  (_host: string, _port: number): Promise<WemoDevice | null> => Promise.resolve(null)
+  (_host: string, _port?: number): Promise<WemoDevice | null> => Promise.resolve(null)
 );
-mock.module("../../wemo/discovery", () => ({
-  getDeviceByAddress: mockGetDeviceByAddress,
-}));
+let database: db.DatabaseManager;
 
 // ── Transport stub ─────────────────────────────────────────────────────────
 type FetchCall = { url: string; body: string; soapAction: string | undefined };
@@ -71,6 +62,10 @@ function stubFetch() {
 }
 
 beforeEach(() => {
+  database = new db.DatabaseManager(":memory:");
+  database.getDeviceById = mockGetDeviceById;
+  spyOn(db, "getDatabase").mockReturnValue(database);
+  spyOn(discovery, "getDeviceByAddress").mockImplementation(mockGetDeviceByAddress);
   fetchCalls.length = 0;
   queuedInnerXml.length = 0;
   stubFetch();
@@ -78,9 +73,9 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  mock.restore();
+  database.close();
 });
-
-// ── Imports (after mocks) ───────────────────────────────────────────────────
 
 import { toApiError } from "../errors";
 import { deviceRoutes } from "../routes/devices";

@@ -508,10 +508,8 @@ function renderDevices() {
     return; // Keep showing initial loading
   }
 
-  // Guard poll APPLICATION, not poll start: a poll already in flight
-  // when a drag or write begins still lands here, and rebuilding the
-  // cards would detach the slider mid-drag (or re-enable it mid-write).
-  // Hold it; it is applied when the last active device clears.
+  // A poll may update other devices during a brightness interaction.
+  // Defer the full redraw so it cannot detach the active slider.
   if (!brightnessActivity.mayRender()) {
     return;
   }
@@ -579,7 +577,7 @@ function renderDeviceCard(device) {
   const isInsight = device.deviceType === "Insight";
   // Online but no observed 0/1/8: the power state is unknown. A toggle
   // would 409 and revert, so the card offers explicit On/Off instead.
-  const isUnknown = !isOffline && device.state !== 0 && device.state !== 1 && device.state !== 8;
+  const isUnknown = !isOffline && !hasObservedPower(device.state);
 
   let statusText = "Off";
   let statusClass = "";
@@ -645,6 +643,7 @@ function renderDeviceCard(device) {
           style="--fill: ${brightnessLevel}%"
           data-action="brightness"
           aria-label="Brightness for ${escapeHtml(device.name)}"
+          ${powerWrites.has(device.id) ? "disabled" : ""}
         >
       </div>
     `
@@ -672,27 +671,31 @@ function renderDeviceCard(device) {
         </div>
         ${configBtnHtml}
         ${renderTimerButton(device.id)}
-        ${
-          isUnknown
-            ? `<div class="power-actions">
-          <button type="button" class="btn" data-action="on" aria-label="Turn ${escapeHtml(device.name)} on" ${powerWrites.has(device.id) ? "disabled" : ""}>On</button>
-          <button type="button" class="btn" data-action="off" aria-label="Turn ${escapeHtml(device.name)} off" ${powerWrites.has(device.id) ? "disabled" : ""}>Off</button>
-        </div>`
-            : `<label class="toggle">
-          <input 
-            type="checkbox" 
-            ${isOn ? "checked" : ""} 
-            ${isOffline ? "disabled" : ""}
-            data-action="toggle"
-          >
-          <span class="toggle-track"></span>
-        </label>`
-        }
+        ${renderPowerControls(device)}
       </div>
       ${brightnessHtml}
       ${powerStatsHtml}
     </div>
   `;
+}
+
+function hasObservedPower(binaryState) {
+  return binaryState === 0 || binaryState === 1 || binaryState === 8;
+}
+
+function renderPowerControls(device) {
+  const disabled = !device.isOnline || powerWrites.has(device.id) ? "disabled" : "";
+  if (device.isOnline && !hasObservedPower(device.state)) {
+    const name = escapeHtml(device.name);
+    return `<div class="power-actions">
+      <button type="button" class="btn" data-action="on" aria-label="Turn ${name} on" ${disabled}>On</button>
+      <button type="button" class="btn" data-action="off" aria-label="Turn ${name} off" ${disabled}>Off</button>
+    </div>`;
+  }
+  return `<label class="toggle">
+    <input type="checkbox" ${device.state === 1 ? "checked" : ""} ${disabled} data-action="toggle">
+    <span class="toggle-track"></span>
+  </label>`;
 }
 
 /**
@@ -925,15 +928,17 @@ function formatEnergy(kwh) {
 /**
  * Attaches event listeners to device cards.
  */
-function attachDeviceListeners() {
-  // Toggle switches
-  for (const toggle of $app.querySelectorAll('[data-action="toggle"]')) {
+function attachPowerListeners(root) {
+  for (const toggle of root.querySelectorAll('[data-action="toggle"]')) {
     toggle.addEventListener("change", handleToggle);
   }
-
-  for (const btn of $app.querySelectorAll('[data-action="on"], [data-action="off"]')) {
+  for (const btn of root.querySelectorAll('[data-action="on"], [data-action="off"]')) {
     btn.addEventListener("click", handlePowerSet);
   }
+}
+
+function attachDeviceListeners() {
+  attachPowerListeners($app);
 
   // Brightness sliders (dimmable devices)
   for (const slider of $app.querySelectorAll('[data-action="brightness"]')) {
@@ -994,6 +999,65 @@ function attachDeviceListeners() {
   }
 }
 
+// A poll crossing either edge of a browser write cannot observe that
+// device reliably. Keep the last revision after releasing its dispatch lock.
+const powerWrites = new Set();
+const deviceWriteRevisions = new Map();
+let writeRevision = 0;
+const powerControlSelector =
+  '[data-action="toggle"], [data-action="on"], [data-action="off"], [data-action="brightness"]';
+
+function currentDeviceCard(deviceId) {
+  return $app.querySelector(`.device-card[data-device-id="${CSS.escape(deviceId)}"]`);
+}
+
+function syncPowerControls(deviceId) {
+  const card = currentDeviceCard(deviceId);
+  const device = state.devices.find((d) => d.id === deviceId);
+  if (!card || !device) return;
+  for (const control of card.querySelectorAll(powerControlSelector)) {
+    control.disabled = !device.isOnline || powerWrites.has(deviceId);
+  }
+}
+
+function beginPowerWrite(card) {
+  const deviceId = card.dataset.deviceId;
+  if (!card.isConnected || powerWrites.has(deviceId)) return false;
+  powerWrites.add(deviceId);
+  deviceWriteRevisions.set(deviceId, ++writeRevision);
+  return true;
+}
+
+function endPowerWrite(deviceId) {
+  powerWrites.delete(deviceId);
+  deviceWriteRevisions.set(deviceId, ++writeRevision);
+  syncPowerControls(deviceId);
+}
+
+// Sync the live card, which may not be the one that dispatched the write.
+// Swap only the power actions so another card's drag need not end first.
+function reconcilePowerCard(device) {
+  const card = currentDeviceCard(device.id);
+  if (!card) return;
+  const control = card.querySelector(".toggle, .power-actions");
+  if (control && control.matches(".toggle") !== hasObservedPower(device.state)) {
+    control.outerHTML = renderPowerControls(device);
+    attachPowerListeners(card);
+  }
+  const toggle = card.querySelector('[data-action="toggle"]');
+  if (toggle) toggle.checked = device.state === 1;
+  updateDeviceCardState(card, device.state);
+}
+
+function applyPowerObservation(deviceId, binaryState) {
+  const device = state.devices.find((d) => d.id === deviceId);
+  if (!device) return;
+  const patch = { state: hasObservedPower(binaryState) ? binaryState : undefined, isOnline: true };
+  Object.assign(device, patch);
+  cacheDeviceObservation(deviceId, patch);
+  reconcilePowerCard(device);
+}
+
 /**
  * Handles device toggle.
  */
@@ -1001,93 +1065,45 @@ async function handleToggle(event) {
   const toggle = event.target;
   const card = toggle.closest("[data-device-id]");
   const deviceId = card.dataset.deviceId;
+  if (toggle.disabled || !beginPowerWrite(card)) return;
+  syncPowerControls(deviceId);
 
-  // Haptic feedback on mobile
-  if (navigator.vibrate) {
-    navigator.vibrate(10);
-  }
-
-  // Disable toggle while processing
-  toggle.disabled = true;
+  if (navigator.vibrate) navigator.vibrate(10);
 
   try {
     const result = await api.toggle(deviceId);
+    // Persist the observed bit (or invalidate it on an unconfirmed ACK)
+    // before the optional dimmer readback can delay or fail.
+    applyPowerObservation(deviceId, result.state);
+    if (!hasObservedPower(result.state)) return;
 
-    // Update local state
-    const device = state.devices.find((d) => d.id === deviceId);
-    if (device) {
-      device.state = result.state;
-      device.isOnline = true;
-    }
-
-    // A toggle that observed no state (SET reply and readback both
-    // unreadable) leaves the power unknown: rebuild the card so it
-    // shows Unknown with On/Off buttons instead of a toggle whose
-    // state was never confirmed.
-    if (typeof result.state !== "number") {
-      renderDevices();
-      return;
-    }
-
-    // Update UI
-    toggle.checked = result.isOn;
-    updateDeviceCardState(card, result.state);
-
-    // Sync the brightness slider (toggling on restores the last level)
-    const slider = card.querySelector('[data-action="brightness"]');
-    if (slider) {
+    if (currentDeviceCard(deviceId)?.querySelector('[data-action="brightness"]')) {
       try {
         const stateResult = await api.getDeviceState(deviceId);
-        const brightness =
-          typeof stateResult.brightness === "number"
-            ? Math.round(stateResult.brightness)
-            : result.isOn
-              ? 100
-              : 0;
-        slider.value = String(brightness);
-        slider.style.setProperty("--fill", `${brightness}%`);
-        const label = card.querySelector("[data-brightness-value]");
-        if (label) {
-          label.textContent = `${brightness}%`;
-        }
-        if (device) {
-          device.brightness = brightness;
+        const device = state.devices.find((d) => d.id === deviceId);
+        const currentCard = currentDeviceCard(deviceId);
+        if (device && currentCard && typeof stateResult.brightness === "number") {
+          device.brightness = Math.round(stateResult.brightness);
+          paintBrightness(currentCard, device.brightness);
         }
       } catch {
-        // Keep the slider's previous value; the next refresh syncs it
+        // Keep the previous level; the next refresh syncs it.
       }
     }
 
-    // Success haptic
-    if (navigator.vibrate) {
-      navigator.vibrate([10, 50, 10]);
-    }
+    if (navigator.vibrate) navigator.vibrate([10, 50, 10]);
   } catch (error) {
     console.error("[App] Toggle failed:", error);
-
-    // A 409 (STATE_UNKNOWN) means the power state is unreadable right
-    // now: the card must become Unknown with On/Off buttons, not keep
-    // the old toggle that will 409 again. Rebuild the card instead of
-    // reverting the toggle.
     if (error && (error.code === "STATE_UNKNOWN" || error.status === 409)) {
-      const device = state.devices.find((d) => d.id === deviceId);
-      if (device) {
-        device.state = undefined;
-      }
-      renderDevices();
+      applyPowerObservation(deviceId, undefined);
     } else {
-      // Revert toggle state
-      toggle.checked = !toggle.checked;
+      const device = state.devices.find((d) => d.id === deviceId);
+      if (device) reconcilePowerCard(device);
     }
-
-    // Error haptic
-    if (navigator.vibrate) {
-      navigator.vibrate([50, 50, 50]);
-    }
-
+    if (navigator.vibrate) navigator.vibrate([50, 50, 50]);
     showToast(error.message || "Failed to toggle device", "error");
   } finally {
-    toggle.disabled = false;
+    endPowerWrite(deviceId);
   }
 }
 
@@ -1098,55 +1114,32 @@ async function handlePowerSet(event) {
   const btn = event.currentTarget;
   const card = btn.closest("[data-device-id]");
   const deviceId = card.dataset.deviceId;
-  const turnOn = btn.dataset.action === "on";
-
-  // Track the power write in flight: a refresh that rebuilds the
-  // card mid-write must keep the On/Off buttons disabled (see
-  // renderDeviceCard), or the user could start a second write whose
-  // older reply overwrites the newer one.
-  powerWrites.add(deviceId);
-  for (const b of card.querySelectorAll('[data-action="on"], [data-action="off"]')) {
-    b.disabled = true;
-  }
+  if (btn.disabled || !beginPowerWrite(card)) return;
+  syncPowerControls(deviceId);
 
   try {
-    const result = turnOn ? await api.turnOn(deviceId) : await api.turnOff(deviceId);
-    const device = state.devices.find((d) => d.id === deviceId);
-    if (device && typeof result.state === "number") {
-      device.state = result.state;
-      device.isOnline = true;
-      // A confirmed power write updates the cache too, so a later
-      // failed poll does not restore the pre-write state.
-      cacheDevices(state.devices);
-    }
+    const result =
+      btn.dataset.action === "on" ? await api.turnOn(deviceId) : await api.turnOff(deviceId);
+    if (hasObservedPower(result.state)) applyPowerObservation(deviceId, result.state);
   } catch (error) {
     console.error("[App] Power set failed:", error);
     showToast(error.message || "Failed to set power", "error");
   } finally {
-    powerWrites.delete(deviceId);
-    // Rebuild the card now that the write has settled: the toggle
-    // replaces the On/Off actions on success, and the buttons are
-    // re-enabled (powerWrites is cleared) on failure.
-    renderDevices();
+    endPowerWrite(deviceId);
   }
 }
 
-// Devices with an explicit On/Off (power) write in flight. A refresh
-// that rebuilds the card mid-write must keep the On/Off buttons
-// disabled; otherwise the user could start a second write while the
-// first is still in flight, and the older reply could overwrite the
-// newer one.
-const powerWrites = new Set();
-
-// Brightness writes are serialized per device: a slow write can't be
-// overtaken by the next one.
-const brightnessQueues = new Map();
-// Devices being dragged or with a write in flight. A poll that lands
-// while one is active is held, not applied: applying it would rebuild
-// the card and detach the slider mid-drag (or re-enable it mid-write).
-// See brightness-activity.js; the tick's start guard alone cannot
-// catch a poll that is already in flight.
+// Keep slider interactions mounted; the power guard above owns SET ordering.
 const brightnessActivity = new BrightnessActivity(() => renderDevices());
+
+function paintBrightness(card, value) {
+  const slider = card.querySelector('[data-action="brightness"]');
+  if (!slider) return;
+  slider.value = String(value);
+  slider.style.setProperty("--fill", `${value}%`);
+  const label = card.querySelector("[data-brightness-value]");
+  if (label) label.textContent = `${value}%`;
+}
 
 /**
  * Updates the brightness label and slider fill while dragging.
@@ -1156,8 +1149,8 @@ function handleBrightnessInput(event) {
   const card = slider.closest("[data-device-id]");
   const deviceId = card.dataset.deviceId;
 
-  // Mark the device active so a poll doesn't re-render (and destroy)
-  // the slider mid-drag.
+  if (slider.disabled || powerWrites.has(deviceId)) return;
+  // Keep the slider mounted mid-drag.
   brightnessActivity.markActive(deviceId);
 
   const value = Number.parseInt(slider.value, 10);
@@ -1170,34 +1163,17 @@ function handleBrightnessInput(event) {
 
 /**
  * Commits a brightness change when the slider is released.
- * Writes are serialized per device so a slow write can't be overtaken
- * by the next one.
  */
 async function handleBrightnessChange(event) {
   const slider = event.target;
   const card = slider.closest("[data-device-id]");
   const deviceId = card.dataset.deviceId;
+  if (slider.disabled || !beginPowerWrite(card)) return;
   const value = Number.parseInt(slider.value, 10);
-
-  // The input handler normally marks the device active, but a change
-  // can arrive without a preceding input event (keyboard, assistive
-  // tech); make sure the write owns the device either way.
-  brightnessActivity.markActive(deviceId);
-
-  if (navigator.vibrate) {
-    navigator.vibrate(10);
-  }
-
-  const previous = brightnessQueues.get(deviceId) ?? Promise.resolve();
-  const run = previous.then(() => commitBrightness(deviceId, value, slider, card));
-  const tracked = run.catch(() => {});
-  brightnessQueues.set(deviceId, tracked);
-  // Drop the settled tail so the map does not grow until reload.
-  tracked.then(() => {
-    if (brightnessQueues.get(deviceId) === tracked) {
-      brightnessQueues.delete(deviceId);
-    }
-  });
+  brightnessActivity.beginWrite(deviceId);
+  syncPowerControls(deviceId);
+  if (navigator.vibrate) navigator.vibrate(10);
+  await commitBrightness(deviceId, value, card);
 }
 
 /**
@@ -1206,6 +1182,7 @@ async function handleBrightnessChange(event) {
  * the value moved.
  */
 function handleBrightnessStart(event) {
+  if (event.target.disabled) return;
   event.target._dragStartValue = event.target.value;
   // Only a real pointer gesture marks the device active. Keyboard
   // focus (tabbing to the slider) is not a gesture: marking active
@@ -1278,92 +1255,39 @@ function handleBrightnessEnd(event) {
  * state from the server, not the requested value: if the device reports
  * 53% after a request for 60%, the slider shows 53%.
  */
-async function commitBrightness(deviceId, value, slider, card) {
-  brightnessActivity.beginWrite(deviceId);
-  slider.disabled = true;
+async function commitBrightness(deviceId, value, card) {
   let unknownOutcome = false;
-
   try {
     const result = await api.setBrightness(deviceId, value);
-
-    // Apply only observed state. When the server reports no
-    // brightness, the write's outcome is unknown: leave the device's
-    // recorded brightness and state alone (the next poll reconciles)
-    // and keep the slider where the user put it — the drag already
-    // set its value, fill, and label to the requested value. Mark
-    // it unknown so the held render is discarded, not flushed to
-    // the stale snapshot: a 200 ACK with no brightness confirms
-    // nothing, and flushing would revert the slider to pre-write
-    // values.
-    if (typeof result.brightness !== "number") {
-      unknownOutcome = true;
-    }
+    unknownOutcome = typeof result.brightness !== "number";
     const device = state.devices.find((d) => d.id === deviceId);
     if (device) {
-      device.isOnline = true;
-    }
-    if (typeof result.brightness === "number") {
-      const confirmed = Math.round(result.brightness);
-      if (device) {
-        device.brightness = confirmed;
+      const patch = { isOnline: true };
+      if (!unknownOutcome) {
+        patch.brightness = Math.round(result.brightness);
+        paintBrightness(card, patch.brightness);
       }
-      slider.value = String(confirmed);
-      slider.style.setProperty("--fill", `${confirmed}%`);
-      const label = card.querySelector("[data-brightness-value]");
-      if (label) {
-        label.textContent = `${confirmed}%`;
+      if (hasObservedPower(result.state)) patch.state = result.state;
+      Object.assign(device, patch);
+      if (!unknownOutcome || hasObservedPower(result.state)) {
+        cacheDeviceObservation(deviceId, patch);
       }
-    }
-    if (device && typeof result.state === "number") {
-      device.state = result.state;
-    }
-    // A confirmed write updates the cache too: a poll that starts
-    // after this confirmation and then fails would otherwise restore
-    // the cached pre-write values.
-    if (device && (typeof result.brightness === "number" || typeof result.state === "number")) {
-      cacheDevices(state.devices);
-    }
-    if (typeof result.isOn === "boolean") {
-      const toggle = card.querySelector('[data-action="toggle"]');
-      if (toggle) {
-        toggle.checked = result.isOn;
-      }
-    }
-    if (typeof result.state === "number") {
-      updateDeviceCardState(card, result.state);
+      if (hasObservedPower(result.state)) reconcilePowerCard(device);
     }
   } catch (error) {
     if (error && (error.code === "TIMEOUT" || error.code === "NETWORK_ERROR")) {
-      // A timeout or a dropped connection is an unknown outcome, not a
-      // failed write: the bridge may still be confirming it (its
-      // readback can take up to ~30s), or the request may have reached
-      // it before the connection dropped. Leave the slider at the
-      // requested value; the next poll reconciles it. Only a definite
-      // failure (e.g. a 400 from the bridge) reverts.
+      // The bridge may still be confirming a write that reached it.
       unknownOutcome = true;
       console.log("[App] Brightness write outcome unknown; leaving slider at requested value");
     } else {
       console.error("[App] Brightness change failed:", error);
       showToast(error.message || "Failed to set brightness", "error");
-
-      // Revert only when the write itself failed. A write the server
-      // acknowledged keeps the slider where it is; the next refresh
-      // syncs it from the device.
       const device = state.devices.find((d) => d.id === deviceId);
-      const lastValue = device && typeof device.brightness === "number" ? device.brightness : 0;
-      slider.value = String(lastValue);
-      slider.style.setProperty("--fill", `${lastValue}%`);
-      const label = card.querySelector("[data-brightness-value]");
-      if (label) {
-        label.textContent = `${lastValue}%`;
-      }
+      paintBrightness(card, device?.brightness ?? 0);
     }
   } finally {
-    slider.disabled = false;
-    // On an unknown outcome the held render is discarded, not flushed:
-    // its data predates the write, and flushing it would revert the
-    // slider to the pre-write value even though the write's outcome
-    // is unknown. The next poll fetches fresh data and reconciles.
+    endPowerWrite(deviceId);
+    // Leave an unconfirmed preview in place until a fresh poll.
     brightnessActivity.endWrite(deviceId, { flush: !unknownOutcome });
   }
 }
@@ -1876,96 +1800,80 @@ async function handleRefresh() {
 // Data Loading
 // ============================================
 
+let listSequence = 0;
+let listLoading = false;
+
+// Keep the old value of any card whose write overlaps this poll, but
+// accept unrelated cards. Apply the same rule to the cache, using its
+// own last observations rather than copying potentially uncached model data.
+function mergeListSnapshot(incoming, previous, pollRevision) {
+  const protectedDevice = (id) =>
+    powerWrites.has(id) || (deviceWriteRevisions.get(id) ?? 0) > pollRevision;
+  const before = new Map(previous.map((device) => [device.id, device]));
+  const merged = new Map();
+  for (const device of incoming) {
+    const current = protectedDevice(device.id) ? before.get(device.id) : device;
+    if (current) merged.set(device.id, current);
+  }
+  for (const device of previous) {
+    if (protectedDevice(device.id) && !merged.has(device.id)) merged.set(device.id, device);
+  }
+  return [...merged.values()];
+}
+
 /**
  * Loads devices from the API.
  */
 async function loadDevices() {
-  state.loading = true;
-  state.error = null;
-
-  // A poll that started before the latest drag or write is stale: its
-  // data predates the interaction. Capture the epoch now and drop the
-  // result if the epoch advanced while it was in flight; the next poll
-  // fetches fresh data. The render guard alone cannot catch this —
-  // it holds the render but the stale data would still land.
+  const sequence = ++listSequence;
+  listLoading = true;
   const pollEpoch = brightnessActivity.epoch;
-  let dropped = false;
+  const pollRevision = writeRevision;
+  const stale = () => sequence !== listSequence || brightnessActivity.isStale(pollEpoch);
+  // A list failure affects the whole page, so do not enter offline
+  // fallback if any write overlaps it (including during network detection).
+  const staleFailure = () => stale() || powerWrites.size > 0 || pollRevision !== writeRevision;
+  let applied = false;
+  let showSetup = false;
 
   try {
     const result = await api.getDevices(true);
-    if (brightnessActivity.isStale(pollEpoch)) {
-      log("[App] Dropping stale poll result (interaction started mid-poll)");
-      dropped = true;
-      return;
-    }
-    // A poll that could not read a device's power state reports no state
-    // (unknown), not off. Let that unknown reach the card: a warm card
-    // that keeps its last known state shows a toggle that 409s, with
-    // no On/Off buttons to move forward. The next successful poll
-    // restores the known state.
-    if (brightnessActivity.isStale(pollEpoch)) {
-      log("[App] Dropping stale poll result (interaction settled mid-poll)");
-      dropped = true;
-      return;
-    }
-    state.devices = result.devices;
+    if (stale()) return;
+    state.devices = mergeListSnapshot(result.devices, state.devices, pollRevision);
     state.error = null;
     state.isOffline = false;
     state.networkMode = NetworkMode.NORMAL;
     state.lastUpdated = Date.now();
-
-    // Cache devices to localStorage
-    cacheDevices(state.devices);
+    cacheDevices(
+      mergeListSnapshot(result.devices, loadCachedDevices()?.devices ?? [], pollRevision)
+    );
+    applied = true;
   } catch (error) {
+    if (staleFailure()) return;
+    const networkMode = await detectNetworkMode();
+    if (staleFailure()) return;
     console.error("[App] Failed to load devices:", error);
-    // A failed poll that started before the latest interaction is
-    // just as stale as a successful one: applying the cache or an
-    // offline render would yank a just-confirmed slider back.
-    if (brightnessActivity.isStale(pollEpoch)) {
-      log("[App] Dropping stale poll failure (interaction started mid-poll)");
-      dropped = true;
-      return;
-    }
-
     state.error = error;
     state.isOffline = true;
-
-    // Detect network mode - are we on Wemo AP?
-    const networkMode = await detectNetworkMode();
-    if (brightnessActivity.isStale(pollEpoch)) {
-      log("[App] Dropping stale poll failure (interaction settled mid-poll)");
-      dropped = true;
-      return;
-    }
     state.networkMode = networkMode;
+    applied = true;
 
     if (networkMode === NetworkMode.SETUP_MODE) {
-      // User is on Wemo AP - show bridge-required message
-      // PWA cannot do setup due to browser CORS restrictions
-      log("[App] Detected Wemo AP - showing bridge-required message");
-      state.loading = false;
-      renderDevices();
-      showSetupInstructionsModal();
+      showSetup = true;
       return;
     }
 
-    // Try to load from cache
     const cached = loadCachedDevices();
-    if (cached) {
-      state.devices = cached.devices;
-      state.lastUpdated = cached.timestamp;
-      log("[App] Loaded cached devices from", new Date(cached.timestamp).toLocaleString());
-    } else {
-      state.devices = [];
-    }
+    state.devices = cached?.devices ?? [];
+    if (cached) state.lastUpdated = cached.timestamp;
   } finally {
-    state.loading = false;
-    if (!dropped && brightnessActivity.isStale(pollEpoch)) {
-      log("[App] Skipping stale poll render (interaction settled mid-poll)");
-      dropped = true;
-    }
-    if (!dropped) {
+    if (sequence === listSequence) listLoading = false;
+    if (applied) {
+      // Only initial loading gates rendering. Confirmed writes can paint
+      // even while a list request is pending or subsequently dropped.
+      state.loading = false;
       renderDevices();
+      if (showSetup) showSetupInstructionsModal();
     }
   }
 }
@@ -2019,7 +1927,7 @@ function startAutoRefresh() {
       log("[App] Auto-refresh skipped (brightness interaction active)");
       return;
     }
-    if (document.visibilityState === "visible" && !state.loading) {
+    if (document.visibilityState === "visible" && !listLoading) {
       log("[App] Auto-refreshing devices...");
       await loadDevices();
     }
@@ -2201,6 +2109,16 @@ function cacheDevices(devices) {
   } catch (error) {
     console.warn("[App] Failed to cache devices:", error);
   }
+}
+
+// Persist only the observed fields of the affected card. An undefined
+// power field deliberately removes the last-observed bit from JSON.
+function cacheDeviceObservation(deviceId, patch) {
+  const cached = loadCachedDevices();
+  const device = cached?.devices?.find((entry) => entry.id === deviceId);
+  if (!device) return;
+  Object.assign(device, patch);
+  cacheDevices(cached.devices);
 }
 
 /**

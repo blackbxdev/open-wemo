@@ -3,7 +3,9 @@
  * Imports from ../scheduler which does NOT exist yet — all tests MUST FAIL.
  */
 
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import * as db from "../../db";
+import * as rules from "../rules";
 import {
   type FireEvent,
   clearDeviceRules,
@@ -12,7 +14,7 @@ import {
   startScheduler,
   tick,
 } from "../scheduler";
-import { DAYS, TimerAction, type TimerRule } from "../types";
+import { DAYS, TimerAction, type TimerRule, WemoDeviceType } from "../types";
 
 // ── Mocks ──────────────────────────────────────────────────────────────────────
 
@@ -46,6 +48,10 @@ function stubFetch() {
 }
 
 beforeEach(() => {
+  database = new db.DatabaseManager(":memory:");
+  database.getDeviceById = mockGetDeviceById;
+  spyOn(db, "getDatabase").mockReturnValue(database);
+  spyOn(rules, "fetchTimers").mockImplementation(mockFetchTimers);
   fetchCalls.length = 0;
   fetchRejects = null;
   stubFetch();
@@ -53,20 +59,20 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  mock.restore();
+  database.close();
 });
 
+let database: db.DatabaseManager;
 const mockGetDeviceById = mock(() => ({
   id: "device-1",
   name: "Living Room",
-  deviceType: "Switch",
+  deviceType: WemoDeviceType.Switch,
   host: "192.168.1.50",
   port: 49153,
   createdAt: "2026-01-01",
   updatedAt: "2026-01-01",
   isOnline: true,
-}));
-mock.module("../../db", () => ({
-  getDatabase: () => ({ getDeviceById: mockGetDeviceById }),
 }));
 
 const mockFetchTimers = mock(() =>
@@ -76,9 +82,6 @@ const mockFetchTimers = mock(() =>
     dbVersion: 1,
   })
 );
-mock.module("../rules", () => ({
-  fetchTimers: mockFetchTimers,
-}));
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
@@ -267,7 +270,7 @@ describe("tick", () => {
     mockGetDeviceById.mockReturnValue({
       id: "device-1",
       name: "Living Room",
-      deviceType: "Switch",
+      deviceType: WemoDeviceType.Switch,
       host: "192.168.1.50",
       port: 49153,
       createdAt: "2026-01-01",

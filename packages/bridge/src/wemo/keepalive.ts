@@ -70,7 +70,8 @@ async function tickDevice(device: SavedDevice): Promise<void> {
     console.log(`[KeepAlive] Checked "${device.name}" — state: ${state}`);
     // state 8 = standby (relay on but firmware may auto-kill soon)
     // state 0 = off (firmware already killed it)
-    if (state === 8 || state === 0) {
+    // An Off SET may have been acknowledged while the Insight read was pending.
+    if ((state === 8 || state === 0) && !manuallyOff.has(device.id)) {
       await sendOn(device);
       console.log(
         `[KeepAlive] Revived device "${device.name}" (was ${state === 0 ? "off" : "standby"})`
