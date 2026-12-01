@@ -1,0 +1,74 @@
+name: Cross-platform packaged E2E
+
+on:
+  pull_request:
+    branches: [develop]
+  push:
+    branches: [develop]
+  schedule:
+    - cron: '27 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  packaged-e2e:
+    name: ${{ matrix.os }} / ${{ matrix.browser }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # ubuntu-latest moved to 26.04, which Playwright 1.58.2 does not support.
+          - os: ubuntu-24.04
+            build: linux
+            browser: chromium
+          - os: windows-latest
+            build: windows
+            browser: msedge
+          - os: macos-latest
+            build: mac
+            browser: webkit
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.3'
+      - run: bun install --frozen-lockfile
+      - run: bun test
+      - run: bun run typecheck
+      - name: Build and package
+        run: bun run build:${{ matrix.build }}
+      - name: Verify release artifact
+        run: bun scripts/verify-artifacts.ts ${{ matrix.build }}
+      - name: Build and verify the Intel macOS ZIP
+        if: matrix.build == 'mac'
+        run: |
+          bun run build:mac-intel
+          bun scripts/verify-artifacts.ts mac-intel
+      - name: Install Chromium and system dependencies
+        if: matrix.browser == 'chromium'
+        run: bun run playwright install --with-deps chromium
+      - name: Install WebKit
+        if: matrix.browser == 'webkit'
+        run: bun run playwright install webkit
+      # Windows runners already ship Microsoft Edge; use that channel as-is.
+      - name: Launch packaged binary and run Playwright
+        run: bun run test:e2e
+        env:
+          E2E_FULL: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '0' }}
+      - name: Upload Playwright failure evidence
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failure-${{ matrix.os }}
+          path: |
+            test/e2e/output/**/*.png
+            test/e2e/output/results.json
+          if-no-files-found: ignore
+          retention-days: 14

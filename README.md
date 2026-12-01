@@ -75,6 +75,7 @@ Open Wemo consists of two parts that work together:
 | **Automatic Discovery** | Finds all WeMo devices on your network with one click |
 | **Built-in Device Setup** | Configure new WeMo devices' WiFi — no Belkin app needed |
 | **Simple Toggle Control** | Tap to turn devices on or off — instant feedback |
+| **Google Home (Matter)** | Expose switches/plugs to Google Home, Apple Home, or Alexa locally — Settings → Google Home & Matter; setup: [docs/GOOGLE-HOME.md](docs/GOOGLE-HOME.md); how it works: [docs/MATTER.md](docs/MATTER.md) |
 | **Power Monitoring** | See real-time watts and daily kWh for Insight devices |
 | **Works Offline** | App shows last-known states when bridge is unreachable |
 | **Dark & Light Themes** | Choose your preferred appearance, or follow system |
@@ -138,19 +139,21 @@ These WeMo devices use different protocols (Zigbee, Thread, or proprietary) and 
 
 ### Step 1: Download and Install the Bridge
 
-Download the latest release for your platform from the [Releases page](https://github.com/haal-laah/open-wemo/releases):
+Download the latest release for your platform from the [Releases page](https://github.com/blackbxdev/open-wemo/releases).
+Starting with v0.4.2, the downloads are named as follows (`<version>` is the release version):
 
 | Platform | Download | Notes |
 |----------|----------|-------|
-| Windows | `open-wemo-win.exe` | Windows 10/11 (64-bit) |
-| macOS (Apple Silicon) | `open-wemo-mac` | M1/M2/M3 Macs |
-| macOS (Intel) | `open-wemo-mac-intel` | Older Intel Macs |
-| Linux | `open-wemo-linux` | Ubuntu, Debian, Fedora, etc. |
+| Windows x64 | `open-wemo-<version>-windows-x64.zip` | Contains `open-wemo.exe` |
+| macOS (Apple Silicon) | `open-wemo-<version>-macos-arm64.zip` | Contains `Open Wemo.app` |
+| macOS (Intel) | `open-wemo-<version>-macos-x64.zip` | Contains `Open Wemo.app` |
+| Linux x64 | `open-wemo-<version>-linux-x64` | Standalone executable |
 
 **Run it:**
-- **Windows**: Double-click the `.exe` file. If Windows Defender warns you, click "More info" → "Run anyway" (the app is safe, just not signed yet). On first run, it automatically installs itself to `%LOCALAPPDATA%\Open Wemo`.
-- **macOS**: Right-click and select "Open" the first time (bypasses Gatekeeper). You may need to allow it in System Preferences → Security.
-- **Linux**: Make it executable (`chmod +x open-wemo-linux`) and run it.
+- **Windows**: Extract the ZIP and double-click `open-wemo.exe`.
+- **macOS**: Extract the ZIP and open `Open Wemo.app`.
+  If macOS reports that the app is damaged and you trust the download, see the [quarantine workaround](#macos-damaged-and-cant-be-opened).
+- **Linux**: Run `chmod +x open-wemo-0.4.2-linux-x64` (use your downloaded filename), then run the executable.
 
 **What happens:**
 1. The app automatically installs itself to a permanent location (Windows: AppData, macOS: ~/Applications, Linux: ~/.local/bin)
@@ -329,7 +332,17 @@ Right-click (or click on macOS) the tray icon for options:
 
 - **Port conflict**: Another app might be using port 51515. The bridge will show an error.
 - **Antivirus blocking**: Some antivirus software blocks unknown executables. Add an exception.
-- **macOS Gatekeeper**: Right-click → Open the first time, or allow in Security preferences.
+
+### macOS: "damaged and can't be opened"
+
+For a download you trust, extract `Open Wemo.app` and run this in Terminal (adjust the path if you extracted it elsewhere):
+
+```bash
+xattr -c -r "$HOME/Downloads/Open Wemo.app"
+```
+
+This clears the download's quarantine marker and any other extended attributes on the app and its contents.
+Open `Open Wemo.app` again.
 
 ### Linux: System tray icon not appearing
 
@@ -400,20 +413,17 @@ The bridge starts on `http://localhost:51515`. Open this URL in a browser to tes
 ### Production Build
 
 ```bash
-# Build for your current platform
-bun run build
-
 # Build for a specific platform
-bun run build:windows   # Windows x64
-bun run build:mac       # macOS ARM64 (Apple Silicon)
-bun run build:mac-intel # macOS x64 (Intel)
+bun run build:windows   # Windows x64, on Windows for the embedded icon
+bun run build:mac       # Apple Silicon, from macOS
+bun run build:mac-intel # Intel, from macOS
 bun run build:linux     # Linux x64
-
-# Build for all platforms
-bun run build:all
+bun scripts/verify-artifacts.ts linux  # Verify the Linux release file
 ```
 
-Output files appear in `packages/bridge/dist/`.
+Raw build outputs appear in `packages/bridge/dist/`.
+Release downloads and a local SHA-256 manifest appear in `packages/bridge/dist/release/`.
+The release workflow runs the verifier before uploading each asset.
 
 ### Running Tests
 
