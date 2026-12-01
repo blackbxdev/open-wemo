@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
   MAC_BUNDLE,
+  PLATFORMS,
   type Platform,
   ROOT_DIR,
   VERSION,
@@ -29,6 +30,37 @@ function checkDirectory(path: string, entries: string[]): void {
   assert(lstatSync(path).isDirectory(), `Expected a directory: ${path}`);
   const actual = readdirSync(path).sort();
   assert.deepEqual(actual, entries, `Unexpected contents in ${path}`);
+}
+
+function verifyVersion(platform: Platform, exe: string): string {
+  const host = process.platform === "win32" ? "windows" : process.platform;
+  if (PLATFORMS[platform].target !== `bun-${host}-${process.arch}`) {
+    return "--version skipped (non-native target)";
+  }
+
+  let result: Bun.SyncSubprocess<"pipe", "pipe">;
+  try {
+    result = Bun.spawnSync([exe, "--version"], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 10_000,
+    });
+  } catch (cause) {
+    throw new Error(`Could not execute ${exe} --version`, { cause });
+  }
+  assert.equal(
+    result.exitCode,
+    0,
+    `${exe} --version failed (exit ${result.exitCode}): ${result.stderr}`
+  );
+  const expected = `Open Wemo Bridge v${VERSION}`;
+  const output = result.stdout.toString().trim();
+  assert.equal(
+    output,
+    expected,
+    `Expected --version to print ${expected}; got ${JSON.stringify(output)}`
+  );
+  return `--version: ${output}`;
 }
 
 function verifyMacApp(dir: string, platform: "mac" | "mac-intel"): string {
@@ -67,11 +99,11 @@ function verifyMacApp(dir: string, platform: "mac" | "mac-intel"): string {
   }
   const arch = platform === "mac" ? "arm64" : "x86_64";
   assert.equal(
-    runTool(["lipo", "-archs", exe]).trim(),
+    runTool(["lipo", exe, "-archs"]).trim(),
     arch,
     "Wrong macOS executable architecture"
   );
-  return `${MAC_BUNDLE} with Info.plist and ${arch} executable`;
+  return `${MAC_BUNDLE} with Info.plist and ${arch} executable; ${verifyVersion(platform, exe)}`;
 }
 
 export async function verifyArtifact(
@@ -83,7 +115,7 @@ export async function verifyArtifact(
   await verifyChecksum(artifact, await readManifest(manifest));
   if (platform === "linux") {
     await verifyElf(artifact, size);
-    return "x86-64 ELF, executable";
+    return `x86-64 ELF, executable; ${verifyVersion(platform, resolve(artifact))}`;
   }
 
   assert.equal((await header(artifact, 0, 4)).toString("hex"), "504b0304", "Expected ZIP");
@@ -108,7 +140,7 @@ export async function verifyArtifact(
       checkDirectory(dir, [WINDOWS_EXE]);
       const exe = join(dir, WINDOWS_EXE);
       await verifyPe(exe, checkFile(exe));
-      return `ZIP with x64 ${WINDOWS_EXE}`;
+      return `ZIP with x64 ${WINDOWS_EXE}; ${verifyVersion(platform, exe)}`;
     }
     return verifyMacApp(dir, platform);
   } finally {
