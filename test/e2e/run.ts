@@ -15,6 +15,12 @@ const artifact = join(
   `open-wemo-${bridgePackage.version}-${suffix}`
 );
 const windows = process.platform === "win32";
+const playwrightArgs = process.argv.slice(2);
+const defaultProject = playwrightArgs.some(
+  (arg) => arg === "--project" || arg.startsWith("--project=")
+)
+  ? []
+  : [`--project=${browser}`];
 
 function requireRunning(child: Bun.Subprocess, phase: string) {
   if (child.exitCode !== null || child.signalCode !== null) {
@@ -233,9 +239,7 @@ async function run() {
     await logStaticStartup();
     if (interrupted) return 130;
     requireRunning(bridge, "before Playwright");
-    console.log(
-      `Packaged bridge ${suffix} ready at ${BRIDGE_ORIGIN}; Playwright project: ${browser}`
-    );
+    console.log(`Packaged bridge ${suffix} ready at ${BRIDGE_ORIGIN}`);
 
     playwright = Bun.spawn(
       [
@@ -245,7 +249,8 @@ async function run() {
         "test",
         "--config",
         join(import.meta.dir, "playwright.config.ts"),
-        ...process.argv.slice(2),
+        ...defaultProject,
+        ...playwrightArgs,
       ],
       { cwd: root, stdout: "inherit", stderr: "inherit" }
     );

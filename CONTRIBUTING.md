@@ -74,6 +74,7 @@ Only the device protocol is mocked (setup XML and SOAP on a dynamic loopback por
 
 Core checks run by default.
 Run `E2E_FULL=1 bun run test:e2e` (PowerShell: `$env:E2E_FULL='1'; bun run test:e2e`) to add dimmer specs; those report a skip if the brightness endpoint is absent.
+To use a different Playwright browser with the same local binary, install it and pass `--project=<name>`, for example `E2E_FULL=1 bun run test:e2e --project=webkit state-sync.pw.ts` on Linux.
 See `test/e2e/output/results.json` and failure screenshots in the same output tree.
 
 ## Project Structure

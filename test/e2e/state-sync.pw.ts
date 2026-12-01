@@ -106,11 +106,10 @@ test("a scheduled poll updates brightness without stealing keyboard focus", asyn
   const slider = page.getByRole("slider", { name: `Brightness for ${name}` });
   await expect(slider).toHaveValue("35");
 
-  const focused = page.locator(":focus").and(slider);
-  for (let tabs = 0; tabs < 15 && !(await focused.count()); tabs++) {
-    await page.keyboard.press("Tab");
-  }
-  await expect(slider).toBeFocused();
+  // macOS Tab traversal depends on system keyboard settings. This test is
+  // about retaining focus through a poll, not how the slider receives it.
+  await slider.focus();
+  await expect(slider, "slider must start focused before the scheduled poll").toBeFocused();
   expect(mock.writes).toEqual([]);
 
   mock.state.brightness = 64;
@@ -120,7 +119,7 @@ test("a scheduled poll updates brightness without stealing keyboard focus", asyn
   await expect(slider).toHaveValue("64");
   expect(await cached(page, id)).toHaveProperty("brightness", 64);
   expect(mock.writes).toEqual([]);
-  await expect(slider).toBeFocused();
+  await expect(slider, "scheduled poll must preserve slider focus").toBeFocused();
 
   // Use the page keyboard, not locator.press(), which could restore focus itself.
   const write = page.waitForResponse((response) => response.url().endsWith("/brightness"));
